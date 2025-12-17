@@ -143,24 +143,25 @@ CC 数据中充斥着：</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>模糊概念</strong><br></td>
-<td></td>
-<td></td>
-<td></td>
+<td><strong>模糊概念</strong><br> <br>e.g. "如何提升幸福感"</td>
+<td>✅ <strong>强</strong><br> <br>能关联到心理学、生活方式等词汇。</td>
+<td>❌ <strong>弱</strong><br> <br>只能匹配字面含“幸福”的文档。</td>
+<td>向量胜出</td>
+</tr>
+<tr>
+<td><strong>专有名词/代码</strong><br> <br>e.g. <code>Error 0x80040115</code></td>
+<td>❌ <strong>失效</strong><br> <br>Embedding 模型可能将所有由数字组成的错误码映射到相近空间（OOV 问题）</td>
+<td>✅ <strong>强</strong><br> <br>精确匹配字符，绝不含糊。</td>
+<td>BM25 胜出</td>
+</tr>
+<tr>
+<td><strong>长尾实体</strong><br> <br>e.g. "NVIDIA RTX 4090 Ti Super"</td>
+<td>⚠️ <strong>漂移</strong><br> <br>可能召回 3090 或 4080 的测评，因为语义极度相似。</td>
+<td>✅ <strong>强</strong><br> <br>强制匹配具体型号。</td>
+<td>互补</td>
 </tr>
 </tbody>
 </table>
-<p><br>e.g. "如何提升幸福感" | ✅ <strong>强</strong><br></p>
-<p><br>能关联到心理学、生活方式等词汇。 | ❌ <strong>弱</strong><br></p>
-<p><br>只能匹配字面含“幸福”的文档。 | 向量胜出 |
-| <strong>专有名词/代码</strong><br></p>
-<p><br>e.g. <code>Error 0x80040115</code> | ❌ <strong>失效</strong><br></p>
-<p><br>Embedding 模型可能将所有由数字组成的错误码映射到相近空间（OOV 问题） | ✅ <strong>强</strong><br></p>
-<p><br>精确匹配字符，绝不含糊。 | BM25 胜出 |
-| <strong>长尾实体</strong><br></p>
-<p><br>e.g. "NVIDIA RTX 4090 Ti Super" | ⚠️ <strong>漂移</strong><br></p>
-<p><br>可能召回 3090 或 4080 的测评，因为语义极度相似。 | ✅ <strong>强</strong><br></p>
-<p><br>强制匹配具体型号。 | 互补 |</p>
 <blockquote>
 <p><strong>Rule of Thumb</strong>：在 CC 数据集上，<strong>BM25 决定了“能不能查到”（下限），Vector 决定了“查得全不全”（上限）</strong>。生产环境必须同时使用。</p>
 </blockquote>
