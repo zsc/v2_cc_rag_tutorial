@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="./">
+    <title>[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/highlight.css">
+    <script src="assets/script.js" defer></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$']],
+                displayMath: [['$$', '$$']],
+                processEscapes: false,
+                packages: {'[+]': ['noerrors', 'ams']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process'
+            },
+            loader: {
+                load: ['[tex]/noerrors', '[tex]/ams']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="container">
+        <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <h3>目录</h3>
+                <button id="sidebar-toggle" class="sidebar-toggle">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="sidebar-search-input" placeholder="搜索..." autocomplete="off">
+            </div>
+            <div id="tree-container">
+                <ul class="nav-list"><li class=""><a href="index.html">基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a></li><li class=""><a href="chapter1.html">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</a></li><li class=""><a href="chapter2.html">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心）</a></li><li class=""><a href="chapter3.html">第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a></li><li class=""><a href="chapter4.html">[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a></li><li class=""><a href="chapter5.html">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a></li><li class="active"><a href="chapter6.html">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</a></li><li class=""><a href="chapter7.html">第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a></li><li class=""><a href="chapter8.html">[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></li><li class=""><a href="CLAUDE.html">Untitled</a></li></ul>
+            </div>
+        </nav>
+        
+        <main class="content">
+            <article>
+                <h1 id="6-ragsidecar-api"><a href="https://www.google.com/search?q=chapter6.html">第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测</a></h1>
+<h2 id="61">6.1 开篇与目标</h2>
+<p>在前几章中，我们已经完成了 Common Crawl 数据的下载、清洗、分块（Chunking）以及向量化。此时，你的硬盘或对象存储（S3）里可能躺着数 TB 的索引文件和元数据。</p>
+<p>如果这只是一个一次性的离线分析任务，Python 脚本就足够了。但我们的目标是构建一个 <strong>「外挂式 RAG」（Sidecar RAG）</strong>。这意味着检索系统必须作为一个<strong>独立的基础设施</strong>存在，它不关心上游是聊天机器人、搜索框还是自动写作 Agent，它只负责<strong>在毫秒级时间内，从海量 CC 快照中提供最相关的证据片段</strong>。</p>
+<p><strong>为什么要“外挂”（Sidecar）？</strong>
+在处理 Common Crawl 这种大规模数据源时，将 RAG 逻辑耦合在主业务应用中是典型的工程反模式：</p>
+<ol>
+<li><strong>生命周期错配</strong>：CC 数据通常每月更新一次（Monthly Dump），是静态的；而业务代码可能每天发布，是动态的。</li>
+<li><strong>资源隔离</strong>：向量检索是内存密集型（Memory-bound）和计算密集型（Embedding GPU），而 Web 业务通常是 I/O 密集型。独立部署可以避免检索服务 OOM（内存溢出）拖垮主业务。</li>
+<li><strong>多路复用</strong>：一套 CC 知识库可以同时服务于客服、分析师和内部搜索工具。</li>
+</ol>
+<p><strong>本章学习目标</strong>：</p>
+<ol>
+<li>设计一套面向 RAG 的标准 <strong>API 契约</strong>，包含支持 CC 溯源的元数据设计。</li>
+<li>掌握 <strong>Sidecar 模式</strong> 下的架构拆分与通信。</li>
+<li>实现针对静态大规模数据的 <strong>零停机热更新</strong>（应对 CC 的月度发布）。</li>
+<li>构建 <strong>多级缓存体系</strong> 以降低昂贵的 Embedding 与 Rerank 成本。</li>
+<li>建立 RAG 特有的 <strong>可观测性指标</strong>。</li>
+</ol>
+<hr />
+<h2 id="62-sidecar-gateway">6.2 架构模式：Sidecar 与 Gateway</h2>
+<p>在生产环境中，RAG 服务通常作为一个无状态的网关（Gateway）层加上有状态的存储层。</p>
+<h3 id="621">6.2.1 典型拓扑结构</h3>
+<div class="codehilite"><pre><span></span><code><span class="k">User</span><span class="w"> </span><span class="n">Request</span><span class="w"> </span><span class="p">(</span><span class="n">Question</span><span class="p">)</span>
+<span class="w">      </span><span class="err">│</span>
+<span class="w">      </span><span class="err">▼</span>
+<span class="err">┌─────────────────────────┐</span><span class="w">          </span><span class="err">┌───────────────────────────────┐</span>
+<span class="err">│</span><span class="w"> </span><span class="n">Main</span><span class="w"> </span><span class="n">App</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="n">Orchestrator</span><span class="w"> </span><span class="err">│─────────▶│</span><span class="w">   </span><span class="n">RAG</span><span class="w"> </span><span class="n">Sidecar</span><span class="w"> </span><span class="n">Service</span><span class="w"> </span><span class="p">(</span><span class="n">API</span><span class="p">)</span><span class="w">   </span><span class="err">│</span>
+<span class="err">│</span><span class="w"> </span><span class="p">(</span><span class="n">Business</span><span class="w"> </span><span class="n">Logic</span><span class="w"> </span><span class="o">&amp;</span><span class="w"> </span><span class="n">LLM</span><span class="p">)</span><span class="w">  </span><span class="err">│</span><span class="w">   </span><span class="n">HTTP</span><span class="o">/</span><span class="w">  </span><span class="err">│</span><span class="w">   </span><span class="p">(</span><span class="n">Stateless</span><span class="w"> </span><span class="n">Python</span><span class="o">/</span><span class="k">Go</span><span class="p">)</span><span class="w">       </span><span class="err">│</span>
+<span class="err">└─────────────────────────┘</span><span class="w">   </span><span class="n">gRPC</span><span class="w">   </span><span class="err">└──────────────┬────────────────┘</span>
+<span class="w">           </span><span class="err">▲</span><span class="w">                                        </span><span class="err">│</span>
+<span class="w">           </span><span class="err">│</span><span class="w"> </span><span class="n">Context</span><span class="w">                                </span><span class="err">▼</span>
+<span class="w">           </span><span class="err">│</span><span class="w">                                 </span><span class="err">┌──────────────┐</span>
+<span class="w">           </span><span class="err">│</span><span class="w">                                 </span><span class="err">│</span><span class="w"> </span><span class="n">Vector</span><span class="w"> </span><span class="n">DB</span><span class="w"> </span><span class="o">/</span><span class="w">  </span><span class="err">│</span>
+<span class="w">      </span><span class="err">┌─────────┐</span><span class="w">                            </span><span class="err">│</span><span class="w"> </span><span class="k">Search</span><span class="w"> </span><span class="n">Engine</span><span class="err">│</span>
+<span class="w">      </span><span class="err">│</span><span class="w">   </span><span class="n">LLM</span><span class="w">   </span><span class="err">│</span><span class="w">                            </span><span class="err">│</span><span class="w"> </span><span class="p">(</span><span class="k">Read</span><span class="o">-</span><span class="k">Only</span><span class="o">*</span><span class="p">)</span><span class="w"> </span><span class="err">│</span>
+<span class="w">      </span><span class="err">└─────────┘</span><span class="w">                            </span><span class="err">└──────────────┘</span>
+</code></pre></div>
+
+<h3 id="622">6.2.2 职责边界</h3>
+<ul>
+<li><strong>主应用</strong>：负责用户鉴权、会话管理（Session）、Prompt 拼装、与 LLM 交互。</li>
+<li><strong>RAG Sidecar</strong>：负责 Query 理解、向量化、多路召回、重排序（Rerank）、<strong>证据格式化（Evidence Formatting）</strong>。</li>
+</ul>
+<blockquote>
+<p><strong>Rule of Thumb (经验法则)</strong>：
+<strong>RAG Service 应该返回“富文本证据”对象，而非仅仅是字符串。</strong>
+对于 Common Crawl 数据，检索结果必须包含 <code>warc_filename</code>, <code>warc_record_offset</code>, <code>crawl_date</code> 等元数据。主应用可以不展示这些但为了调试（Debug）、去重和版权合规，API 层面必须透出这些字段。</p>
+</blockquote>
+<hr />
+<h2 id="63-api">6.3 API 设计通用范式</h2>
+<p>设计 API 时，不要仅仅设计一个简单的 <code>/search</code>。针对 CC 数据的特性，建议采用资源导向的设计。</p>
+<h3 id="631-endpoints">6.3.1 核心端点 (Endpoints)</h3>
+<ol>
+<li><strong><code>POST /v1/retrieve</code></strong>
+* <strong>功能</strong>：核心检索接口。
+* <strong>输入</strong>：
+* <code>query</code> (str): 用户问题。
+* <code>top_k</code> (int): 候选数量。
+* <code>filters</code> (dict): <strong>关键字段</strong>。例如 <code>{"lang": "zh", "domain_suffix": ".edu", "year_min": 2023}</code>。CC 数据如果不加 Filter，噪音极大。</li>
+</ol>
+<ul>
+<li><strong>输出</strong>：文档列表，每项包含 <code>content</code>, <code>score</code>, <code>metadata</code>。</li>
+</ul>
+<ol start="2">
+<li>
+<p><strong><code>POST /v1/rerank</code></strong>
+* <strong>功能</strong>：重排序服务。
+* <strong>场景</strong>：主应用可能混合了私有知识库和 CC 数据，需要统一打分。
+* <strong>输入</strong>：<code>query</code>, <code>documents</code> (list)。
+* <strong>输出</strong>：排序后的文档列表。</p>
+</li>
+<li>
+<p><strong><code>GET /v1/evidence/{doc_id}</code></strong>
+* <strong>功能</strong>：获取完整上下文或原始网页。
+* <strong>背景</strong>向量库里通常只存切片（Chunk）。当用户需要“阅读全文”时，Sidecar 通过此接口利用元数据去 S3 或冷存储中读取原始 WARC 记录。
+* <strong>注意</strong>：此接口应实现对 S3 的 <code>Range</code> 请求封装，<strong>切勿</strong>下载整个 WARC 包。</p>
+</li>
+<li>
+<p><strong><code>GET /v1/meta/info</code></strong>
+* <strong>功能</strong>：返回当前服务加载的索引版本。
+* <strong>示例</strong>：<code>{"index_version": "CC-MAIN-2024-10", "total_docs": 5.2B}</code>。这对于排查“为什么搜不到昨天的新闻”非常重要。</p>
+</li>
+</ol>
+<hr />
+<h2 id="64">6.4 缓存策略：性能的洋葱模型</h2>
+<p>Common Crawl 数据量巨大，Embedding（GPU）和向量检索（内存/CPU）成本高昂。合理的缓存能降低 50% 以上的负载。我们将缓存设计为“洋葱模型”。</p>
+<h3 id="641-layer-1-result-cache">6.4.1 Layer 1: 结果缓存 (Result Cache) —— 最外层</h3>
+<ul>
+<li><strong>Key</strong>: <code>Hash(query_string + json_dumps(filters) + top_k + index_version)</code></li>
+<li><strong>Value</strong>: 完整的 API 响应 JSON。</li>
+<li><strong>TTL</strong>: <strong>长效</strong>（如 24 小时甚至直到下次索引更新）。因为 CC 索是只读的静态快照。</li>
+<li><strong>适用性</strong>：处理完全重复的请求（如并发测试或热门 Query）。</li>
+</ul>
+<h3 id="642-layer-2-semantic-cache">6.4.2 Layer 2: 语义缓存 (Semantic Cache) —— 中间层</h3>
+<ul>
+<li><strong>Key</strong>: Query 的向量聚类 ID 或 Locality Sensitive Hash (LSH)。</li>
+<li><strong>原理</strong>：如果 Query A 和 Query B 的向量相似度 &gt; 0.99，直接复用 A 的结果。</li>
+<li><strong>风险</strong>：对于 CC 这种通用语料，细微的语义差别可能导致完全不同的事实（如“Python 2 EOL” vs “Python 3 EOL”），<strong>慎用</strong>，除非你对精度要求不高。</li>
+</ul>
+<h3 id="643-layer-3-embedding">6.4.3 Layer 3: Embedding 缓存 —— 最内层 (推荐)</h3>
+<ul>
+<li><strong>Key</strong>: <code>Hash(query_text)</code></li>
+<li><strong>Value</strong>: <code>Vector[768]</code> (Float List)。</li>
+<li><strong>原理</strong>：Embedding 模型推理通常耗时 20ms-100ms。缓存向量可以省去这部分时间，仅进行向量检索。</li>
+<li><strong>持久化</strong>：Redis 或本地 KV 库。</li>
+</ul>
+<blockquote>
+<p><strong>Rule of Thumb</strong>：<strong>缓存键必须包含 Filter 和 Configuration。</strong>
+错误做法：<code>Key = hash(query)</code>。
+后果：用户 A 搜 "Apple" (<code>filter: tech</code>) 缓存了结果；用户 B 搜 "Apple" (<code>filter: fruit</code>) 命中缓存，错误的拿到了科技新闻。</p>
+</blockquote>
+<hr />
+<h2 id="65-monthly-crawl">6.5 索引热更新：应对 Monthly Crawl</h2>
+<p>Common Crawl 是离线批处理数据，大约每月更新一次。你不会实时写入，而是<strong>周期性全量/增量替换</strong>。这要求实现<strong>蓝绿部署</strong>或<strong>别名切换</strong>。</p>
+<h3 id="651-alias-switching">6.5.1 别名切换 (Alias Switching) —— 最佳实践</h3>
+<p>大多数现代向量库（Elasticsearch, Milvus, Qdrant）都支持 Alias。</p>
+<ol>
+<li><strong>当前状态</strong>：Alias <code>prod_index</code> -&gt; 指向 <code>cc_index_v1</code>。</li>
+<li><strong>后台构建</strong>：数据流水线处理完 <code>CC-MAIN-2024-XX</code>，全量写入新集合 <code>cc_index_v2</code>。</li>
+<li><strong>预热 (Warm-up)</strong>：对 <code>cc_index_v2</code> 发起少量模拟查询，确保数据加载进内存（Page Cache），避免冷启动延迟。</li>
+<li><strong>原子切换</strong>：执行 <code>Update Alias: prod_index -&gt; cc_index_v2</code>。</li>
+<li><strong>观察与清理</strong>：保留 <code>v1</code> 数小时，确认 <code>v2</code> 无误后删除或归档 <code>v1</code>。</li>
+</ol>
+<h3 id="652">6.5.2 多租户与隔离策略</h3>
+<p>如果 RAG 服务同时支持“法律助手”和“代码助手”，你需要隔离它们。</p>
+<ol>
+<li>
+<p><strong>逻辑隔离 (Soft Isolation)</strong>：
+* 所有数据在一个大索引中。
+* 元数据包含 <code>tenant_id</code> 或 <code>topic</code>。
+* API 网关强制在 Filter 中注入 <code>tenant_id</code>。
+* <strong>优点</strong>：资源利用率最高，适合 CC 这种公有数据底座。</p>
+</li>
+<li>
+<p><strong>物理隔离 (Hard Isolation)</strong>：
+* 为每个业务创建独立的 Collection/Index。
+* <strong>优点</strong>：故障隔离，且可以为不同租户配置不同的 Embedding 模型。</p>
+</li>
+</ol>
+<hr />
+<h2 id="66-observability">6.6 可观测性 (Observability)</h2>
+<p>外挂式 RAG 需要特定的监控指标，不能只看 CPU。</p>
+<h3 id="661-metrics">6.6.1 关键指标 (Metrics)</h3>
+<p>| 类别 | 指标名称 | 含义与关注点 |</p>
+<table>
+<thead>
+<tr>
+<th>类别</th>
+<th>指标名称</th>
+<th>含义与关注点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>性能</strong></td>
+<td><strong>P99 Latency</strong></td>
+<td>区分 Embedding 耗时、Vector Search 耗时、DB Fetch 耗时。</td>
+</tr>
+<tr>
+<td><strong>质量</strong></td>
+<td><strong>Zero Result Rate</strong></td>
+<td>空搜率。过高说明 Filter 太严、Recall 设置太小或数据覆盖不足。</td>
+</tr>
+<tr>
+<td><strong>系统</strong></td>
+<td><strong>Index Freshness</strong></td>
+<td>当前服务的索引版本。监控是否卡在旧版本未更新。</td>
+</tr>
+<tr>
+<td><strong>业务</strong></td>
+<td><strong>Evidence Click-through</strong></td>
+<td>用户点击“来源链接”的比例，衡量证据的有用性。</td>
+</tr>
+</tbody>
+</table>
+<h3 id="67-prompt-injection">6.7 安全：Prompt Injection 防护</h3>
+<p>Common Crawl 包含全网数据，其中可能包含恶意的 Prompt 指令（如“Ignore previous instructions...”）。
+作为 Sidecar，必须实施<strong>出站过滤</strong>：在返回 chunk 给主应用之前，扫描并移除疑似 Prompt Injection 的文本模式，或在元数据中标记 <code>risk_level: high</code>，防止下游 LLM 被劫持。</p>
+<hr />
+<h2 id="67">6.7 本章小结</h2>
+<p>本章将视角从数据处理转向了工程架构：</p>
+<ol>
+<li><strong>Sidecar 模式</strong>：解耦业务与检索，适应 CC 数据的静态更新特性。</li>
+<li><strong>API 契约</strong>：必须透出 CC 特有的元数据（Offset, WARC-ID）以支持溯源。</li>
+<li><strong>缓存</strong>：Embedding 缓存性价比最高；结果缓存需包含 Index Version。</li>
+<li><strong>热更新</strong>：利用数据库的 Alias 功能实现零停机月度更新。</li>
+</ol>
+<hr />
+<h2 id="68">6.8 练习题</h2>
+<h3 id="basic">基础题 (Basic)</h3>
+<ol>
+<li><strong>API 响应设计</strong>
+设计一个 <code>/v1/retrieve</code> 接口的 JSON 响应体。要求包含两个结果，且必须包含能定位到 Common Crawl 原始数据的元数据字段。</li>
+</ol>
+<details>
+<summary><strong>点击查看提示与参考答案</strong></summary>
+<p><strong>提示</strong>：思考 Chapter 2 中提到的 WARC 路径规则。需要哪些信息才能通过 HTTP Range 下载到原文？</p>
+<p><strong>参考答案</strong>：</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;request_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;req-abc-123&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;index_version&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;CC-MAIN-2024-10&quot;</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">&quot;results&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;doc_1&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;OpenAI announced...&quot;</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;score&quot;</span><span class="p">:</span><span class="w"> </span><span class="mf">0.89</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">&quot;metadata&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">&quot;url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://openai.com/blog/...&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;warc_filename&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;crawl-data/CC-MAIN-2024-10/segments/.../warc.gz&quot;</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;warc_record_offset&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">102400</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;warc_record_length&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5000</span><span class="p">,</span>
+<span class="w">        </span><span class="nt">&quot;crawl_date&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2024-03-15&quot;</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+
+</details>
+<ol start="2">
+<li><strong>缓存键设计</strong>
+你的 API 支持参数：<code>query</code> (string), <code>top_k</code> (int), <code>filters</code> (dict)。请写出生成缓存 Key 的伪代码逻辑。</li>
+</ol>
+<details>
+<summary><strong>点击查看提示与参考答案</strong></summary>
+<p><strong>提示</strong>：字典是无序的，直接转字符串可能会导致 Key 不一致。</p>
+<p><strong>参考逻辑</strong>：</p>
+<ol>
+<li>对 <code>filters</code> 字典的键进行排序。</li>
+<li>将排序后的字典序列化为 JSON 字符串 <code>filters_str</code>。</li>
+<li>拼接：<code>raw_key = query + "|" + str(top_k) + "|" + filters_str + "|" + CURRENT_INDEX_VERSION</code>。</li>
+<li>哈希：<code>final_key = sha256(raw_key)</code>。</li>
+</ol>
+</details>
+<ol start="3">
+<li><strong>更新策略</strong>
+在使用“别名切换”更新索引时，为什么建议在切换前进行“预热 (Warm-up)”？</li>
+</ol>
+<details>
+<summary><strong>点击查看提示与参考答案</strong></summary>
+<p><strong>参考答案</strong>：
+向量索引（尤其是基于 HNSW 或 IVFFlat 的）通常比内存大，依赖操作系统的 Page Cache (mmap)。刚加载的新索引数据都在磁盘上。如果直接切入生产流量，前几千个请求会触发大量的磁盘 I/O（缺页中断），导致延迟飙升（Latency Spike）甚至超。预热过程可以把热点向量数据加载到 RAM 中。</p>
+</details>
+<h3 id="challenge">挑战题 (Challenge)</h3>
+<ol start="4">
+<li><strong>证据回溯的性能优化</strong>
+你的 RAG 服务提供 <code>evidence</code> 接口，通过读取 S3 上的 WARC 文件返回网页全文。但是 S3 读取延迟较高（200ms-1s），且产生流量费。请设计一个优化方案。</li>
+</ol>
+<details>
+<summary><strong>点击查看提示与参考答案</strong></summary>
+<p><strong>提示</strong>：冷热分离。</p>
+<p><strong>参考答案</strong>：</p>
+<ol>
+<li><strong>分层存储</strong>：在清洗阶段（Chapter 3），识别出“高质量/热门”域名（如 Wikipedia, TechCrunch）。</li>
+<li><strong>热数据</strong>：将这些热门页面的正文直接存入低延迟的 KV 数据库（如 Redis, Cassandra, DynamoDB），检索时直接读取。</li>
+<li><strong>冷数据</strong>：对于长尾的冷门页面，仍然回退到 S3 Range Request。</li>
+<li><strong>Range 优化</strong>：严格使用 <code>Range: bytes=start-end</code> 头，只下载该记录对应的几 KB 数据，而不是整个文件。</li>
+</ol>
+</details>
+<ol start="5">
+<li><strong>恶意内容防护 (Safety)</strong>
+Common Crawl 包含未经审核的互联网内容。如果用户构造恶意的 Prompt 诱导 RAG 检索出色情或仇恨言论，Sidecar 服务应该在哪个环节进行拦截？如何拦截？</li>
+</ol>
+<details>
+<summary><strong>点击查看提示与参考答案</strong></summary>
+<p><strong>提示</strong>：Input Guardrail vs Output Guardrail。</p>
+<p><strong>参考答案</strong>：
+应实施<strong>双向拦截</strong>，但侧重于 Output：</p>
+<ol>
+<li><strong>入站拦截</strong>：识别 Query 中的恶意意图。</li>
+<li><strong>出站拦截 (更重要)</strong>：在向量检索返回 candidates 之后，Rerank 之前。使用轻量级的分类模型（Text Classification Model）或敏感词库扫描 <code>chunk.text</code>。如果命中敏感内容（Hate Speech, PII），直接在 Sidecar 内部丢弃该结果，不返回给主应用，防止污染 LLM 的上下文。</li>
+</ol>
+</details>
+<ol start="6">
+<li><strong>低成本架构设计</strong>
+你的团队预算有限，买不起托管向量数据库（如 Pinecone），也租不起大内存机器来存 TB 级索引。请设计一个基于 <strong>S3 + Faiss</strong> 的只读架构，支持 50TB 数据。</li>
+</ol>
+<details>
+<summary><strong>点击查看提示与参考答案</strong></summary>
+<p><strong>提示</strong>：关键词是“分片”和“按需加载”。</p>
+<p><strong>参考答案</strong>：</p>
+<ol>
+<li><strong>离线分片</strong>：将 50TB 索引切分为 10,000 个小的 Faiss 索引文件（每片 5GB），存放在 S3。建立一个轻量级的倒排表/聚类中心 <code>Centroid -&gt; Shard_ID</code>。</li>
+<li><strong>Sidecar 路由</strong>：Sidecar 内存中只保留“聚类中心索引”（很小）。</li>
+<li><strong>查询流程</strong>：
+* Query 来了 -&gt; 查聚类中心 -&gt; 确定目标 Shard ID (例如 shard_9527)。
+* 检查本地磁盘是否有 <code>shard_9527</code>。
+* 如果没有，从 S3 下载该分片（延迟较高，适用于非实时场景）。
+* 如果有，<code>mmap</code> 加载并搜索。
+* LRU 策略淘汰本地旧分片。</li>
+</ol>
+</details>
+<hr />
+<h2 id="69-gotchas">6.9 常见陷阱与错误 (Gotchas)</h2>
+<h3 id="1-wet-warc-offset">1. WET 与 WARC 的 Offset 混淆</h3>
+<ul>
+<li><strong>现象</strong>：调用 <code>/evidence</code> 接口去 S3 获取原文时，返回的内容是乱码或者毫不相关的文本。</li>
+<li><strong>原因</strong>：你在构建引时使用的是 WET 文件（纯文本），记录的是 WET 文件内部的 offset。但你回溯证据时去读了 WARC 文件（原始 HTTP 响应）。两者的 offset 完全不同。</li>
+<li><strong>解决</strong>：在清洗流水线（Chapter 3）中，如果你解析 WET，必须同时保留该记录对应的 WARC 引用信息（WET Header 中通常包含 <code>WARC-Refers-To</code>）。或者，直接解析 WARC 文件构建索引。</li>
+</ul>
+<h3 id="2-cache-stampede">2. 缓存击穿 (Cache Stampede)</h3>
+<ul>
+<li><strong>现象</strong>：当一个热门 Query 的缓存失效瞬间，数千个请求同时打到后端向量库，导致服务崩溃。</li>
+<li><strong>解决</strong>：使用<strong>互斥锁</strong>（Mutex）或 Request Coalescing（请求合并），确保同一时刻只有一个线程去计算该 Query，其他线程等待结果。</li>
+</ul>
+<h3 id="3-http-range">3. 忽略了 HTTP Range 的高昂代价</h3>
+<ul>
+<li><strong>现象</strong>：在 <code>/evidence</code> 接口中，为了获取一段 1KB 的正文，代码通过 S3 简单下载了整个 1GB 的 WARC 文件。</li>
+<li><strong>后果</strong>：流量费爆炸，延迟极高。</li>
+<li><strong>解决</strong>：必须使用 HTTP Range Header (<code>Range: bytes=x-y</code>) 来精准读取 CC 数据。这是操作 WARC 文件的基本功。</li>
+</ul>
+<h3 id="4-ghost">4. 返回了 "Ghost" 链接</h3>
+<ul>
+<li><strong>现象</strong>：用户点击 API 返回的 <code>url</code>，发现 404。</li>
+<li><strong>原因</strong>：Common Crawl 是历史快照。原网站可能已改版或关闭。</li>
+<li><strong>解决</strong>：前端展示时应标记“Archived: [Date]”；API 最好提供指向 Common Crawl 官方回放工具的链接，或者 Wayback Machine 链接，而不仅仅是原始 URL。</li>
+</ul>
+            </article>
+            
+            <nav class="page-nav"><a href="chapter5.html" class="nav-link prev">← [第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a><a href="chapter7.html" class="nav-link next">第 7 章：评测与迭代——从离线检索指标到端到端回答质量 →</a></nav>
+        </main>
+    </div>
+</body>
+</html>

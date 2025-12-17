@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="./">
+    <title>[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/highlight.css">
+    <script src="assets/script.js" defer></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$']],
+                displayMath: [['$$', '$$']],
+                processEscapes: false,
+                packages: {'[+]': ['noerrors', 'ams']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process'
+            },
+            loader: {
+                load: ['[tex]/noerrors', '[tex]/ams']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="container">
+        <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <h3>目录</h3>
+                <button id="sidebar-toggle" class="sidebar-toggle">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="sidebar-search-input" placeholder="搜索..." autocomplete="off">
+            </div>
+            <div id="tree-container">
+                <ul class="nav-list"><li class=""><a href="index.html">基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a></li><li class=""><a href="chapter1.html">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</a></li><li class=""><a href="chapter2.html">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心）</a></li><li class=""><a href="chapter3.html">第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a></li><li class=""><a href="chapter4.html">[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a></li><li class=""><a href="chapter5.html">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a></li><li class=""><a href="chapter6.html">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</a></li><li class=""><a href="chapter7.html">第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a></li><li class="active"><a href="chapter8.html">[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></li><li class=""><a href="CLAUDE.html">Untitled</a></li></ul>
+            </div>
+        </nav>
+        
+        <main class="content">
+            <article>
+                <h1 id="8-engineering-toolbox"><a href="https://www.google.com/search?q=chapter8.html">第 8 章：工程工具箱 (Engineering Toolbox)</a></h1>
+<h2 id="81">8.1 开篇段落</h2>
+<p>欢迎来到本书的最后一章。如果说前七章是教你如何设计和建造这台“外挂式 RAG”引擎，那么本章就是挂在机房墙上的<strong>工具板</strong>和<strong>故障排查手册</strong>。</p>
+<p>在处理 PB 级别的 Common Crawl 数据时，记忆力是不可靠的。S3 的路径层级、WARC 头部字段的精确拼写、HTTP Range 请求的计算公式，以及 Sidecar API 的接口定义，都需要准确的参考。本章的目标是提供一套<strong>开箱即用</strong>的速查表和代码模板，帮助你在开发、调试和运维阶段减少查阅文档的时间，避免低级错误。</p>
+<p><strong>本章包含：</strong></p>
+<ul>
+<li><strong>资源地图</strong>：S3 目录拓扑与 URL 构造公式</li>
+<li><strong>罗塞塔石碑</strong>：WARC/WAT/WET/CDX 字段对照表</li>
+<li><strong>代码模板</strong>：CLI 单行命令与 Python 生产级脚本</li>
+<li><strong>标准规范</strong>：数据 Schema 设计与 Sidecar API 定义</li>
+<li><strong>故障排查</strong>：决策树与常见陷阱</li>
+</ul>
+<hr />
+<h2 id="82-cc-cheat-sheet">8.2 CC 关键资源与寻址速查 (Cheat Sheet)</h2>
+<h3 id="821">8.2.1 数据访问入口</h3>
+<p>| 访问方式 | 入口地址 / Base URL | 适用场景 | 费用/限制 |</p>
+<table>
+<thead>
+<tr>
+<th>访问方式</th>
+<th>入口地址 / Base URL</th>
+<th>适用场景</th>
+<th>费用/限制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>AWS S3</strong></td>
+<td><code>s3://commoncrawl/</code></td>
+<td><strong>生产首选</strong>。大规模批处理、EMR/Spark 任务。</td>
+<td>需在 <code>us-east-1</code> 运行计算节点以免流量费。<strong>必须开启 Requester Pays</strong>。</td>
+</tr>
+<tr>
+<td><strong>HTTP (官方)</strong></td>
+<td><code>https://data.commoncrawl.org/</code></td>
+<td><strong>开发调试</strong>。本地下载、浏览器查看、验证文件。</td>
+<td>免费（AWS 赞助流量），但高并发会被限流 (503)。</td>
+</tr>
+<tr>
+<td><strong>Index Server</strong></td>
+<td><code>https://index.commoncrawl.org/</code></td>
+<td><strong>精准查询</strong>。通过 CDX API 查找特定 URL 的历史快照。</td>
+<td>免费，有限流。</td>
+</tr>
+<tr>
+<td><strong>Crawl List</strong></td>
+<td><a href="https://commoncrawl.org/the-data/get-started/">List of Crawls</a></td>
+<td>获取所有 <code>CC-MAIN-YYYY-XX</code> ID。</td>
+<td>-</td>
+</tr>
+</tbody>
+</table>
+<h3 id="822-ascii-map">8.2.2 目录结构与路径公式 (ASCII Map)</h3>
+<p>牢记 CC 数据的层级结构，有助于你编写正确的遍历逻辑。</p>
+<div class="codehilite"><pre><span></span><code>s3://commoncrawl/
+│
+├── crawl-data/                       # [核心数据根目录]
+│   └── CC-MAIN-&lt;YYYY&gt;-&lt;WW&gt;/          # [版本] 例如 CC-MAIN-2024-10
+│       ├── warc.paths.gz             # [清单] 该版本所有 WARC 文件的相对路径列表 (最常用)
+│       ├── wet.paths.gz              # [清单] 该版本所有 WET 文件的相对路径列表
+│       ├── wat.paths.gz              # [清单] 该版本所有 WAT 文件的相对路径列表
+│       └── segments/                 # [分片] 物理存储目录
+│           └── &lt;Timestamp&gt;.&lt;Id&gt;/     # Segment ID (e.g., 1700679099.12)
+│               ├─ warc/             # 原始数据 (HTML + Headers)
+│               │   └── *.warc.gz
+│               ├── wet/              # 纯文本 (Text Only)
+│               │   └── *.warc.wet.gz
+│               ├── wat/              # 元数据 (JSON Metadata)
+│               │   └── *.warc.wat.gz
+│               └── robotstxt/        # 抓取时的 robots.txt 记录
+│
+└── cc-index/                         # [全局索引数据]
+    └── table/cc-main/warc/           # Parquet 格式的索引 (便于 Athena 查询)
+</code></pre></div>
+
+<blockquote>
+<p><strong>Rule of Thumb (经验法则)</strong>：</p>
+<ul>
+<li><strong>批量处理</strong>：永远先下载 <code>warc.paths.gz</code>，这是你的“地图”。<strong>不要</strong>试图遍历 S3 Bucket (List Objects)，那样既慢又贵。</li>
+<li><strong>文件名匹配</strong>：同一次抓取中，WARC、WAT、WET 的文件名通常只有后缀不同，Shard Number（如 <code>00000</code>）是一一对应的。</li>
+</ul>
+</blockquote>
+<hr />
+<h2 id="83-rosetta-stone">8.3 字段对照表 (Rosetta Stone)</h2>
+<p>解析器开发中最容易混淆的是不同格式下的字段名称。下表是核心字段的映射关系。</p>
+<p>| 逻辑含义 | WARC Header (Raw) | WAT JSON Path (jq风格) | WET Header | CDX JSON Output | 说明 |</p>
+<table>
+<thead>
+<tr>
+<th>逻辑含义</th>
+<th>WARC Header (Raw)</th>
+<th>WAT JSON Path (jq风格)</th>
+<th>WET Header</th>
+<th>CDX JSON Output</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>URL</strong></td>
+<td><code>WARC-Target-URI</code></td>
+<td><code>.Envelope...WARC-Target-URI</code></td>
+<td><code>WARC-Target-URI</code></td>
+<td><code>url</code></td>
+<td>需做归一化处理</td>
+</tr>
+<tr>
+<td><strong>时间</strong></td>
+<td><code>WARC-Date</code></td>
+<td><code>.Envelope...WARC-Date</code></td>
+<td><code>WARC-Date</code></td>
+<td><code>timestamp</code></td>
+<td>抓取时间 (ISO8601)</td>
+</tr>
+<tr>
+<td><strong>类型</strong></td>
+<td><code>WARC-Type</code></td>
+<td>N/A</td>
+<td><code>WARC-Type</code></td>
+<td>-</td>
+<td><code>response</code> / <code>conversion</code></td>
+</tr>
+<tr>
+<td><strong>指纹</strong></td>
+<td><code>WARC-Payload-Digest</code></td>
+<td><code>.Envelope...WARC-Payload-Digest</code></td>
+<td><code>WARC-Block-Digest</code></td>
+<td><code>digest</code></td>
+<td>SHA-1，用于去重</td>
+</tr>
+<tr>
+<td><strong>长度</strong></td>
+<td><code>Content-Length</code></td>
+<td><code>.Envelope...Content-Length</code></td>
+<td><code>Content-Length</code></td>
+<td><code>length</code></td>
+<td>压缩块大小</td>
+</tr>
+<tr>
+<td><strong>文件位置</strong></td>
+<td>-</td>
+<td>-</td>
+<td>-</td>
+<td><code>filename</code>, <code>offset</code></td>
+<td>S3 Key 和 字节偏移</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="84-templates">8.4 常用命令与脚本模板 (Templates)</h2>
+<h3 id="841-cli">8.4.1 命令行 (CLI) 调试技巧</h3>
+<p>在写 Python 脚本前，先用 CLI 验证数据。</p>
+<ol>
+<li><strong>快速查看 WARC 件头 (Range Request)</strong>
+不下载 1GB 文件，仅查看前 2KB 数据以确认格式。</li>
+</ol>
+<div class="codehilite"><pre><span></span><code><span class="c1"># -r 0-2048: 请求前 2KB</span>
+<span class="c1"># zcat: 解压流数据 (如果是 macOS 用 gzcat)</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-r<span class="w"> </span><span class="m">0</span>-2048<span class="w"> </span>https://data.commoncrawl.org/<span class="o">[</span>PATH_TO_WARC<span class="o">]</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>zcat<span class="w"> </span><span class="p">|</span><span class="w"> </span>head<span class="w"> </span>-n<span class="w"> </span><span class="m">20</span>
+</code></pre></div>
+
+<ol start="2">
+<li><strong>检查 GZIP 完整性</strong>
+CC 文件是 <strong>Multi-member Gzip</strong> (多个 gzip 块拼接)。普通的 <code>gzip -t</code> 可能只检查第一块。</li>
+</ol>
+<div class="codehilite"><pre><span></span><code><span class="c1"># 统计包含多少个 WARC 记录 (利用 zgrep 计数，确认文件未截断)</span>
+zgrep<span class="w"> </span>-c<span class="w"> </span><span class="s2">&quot;WARC-Type: response&quot;</span><span class="w"> </span>filename.warc.gz
+</code></pre></div>
+
+<ol start="3">
+<li><strong>CDX API 查询</strong>
+查询 <code>example.com</code> 是否被收录，并获取最新的 3 条 JSON 记录。</li>
+</ol>
+<div class="codehilite"><pre><span></span><code>curl<span class="w"> </span><span class="s2">&quot;https://index.commoncrawl.org/CC-MAIN-2024-10-index?url=example.com/*&amp;output=json&amp;limit=3&quot;</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>.
+</code></pre></div>
+
+<h3 id="842-python">8.4.2 Python 生产级脚本模板</h3>
+<ol>
+<li><strong>健壮的 S3 下载器</strong>
+处理 CC 的 S3 <code>Requester Pays</code> 和 HTTP 503 限流问题。</li>
+</ol>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span> <span class="nn">boto3</span>
+<span class="kn">import</span> <span class="nn">time</span>
+<span class="kn">from</span> <span class="nn">botocore.config</span> <span class="kn">import</span> <span class="n">Config</span>
+<span class="kn">from</span> <span class="nn">botocore.exceptions</span> <span class="kn">import</span> <span class="n">ClientError</span>
+
+<span class="c1"># 配置重试：标准模式自带指数退避</span>
+<span class="n">config</span> <span class="o">=</span> <span class="n">Config</span><span class="p">(</span><span class="n">retries</span><span class="o">=</span><span class="p">{</span><span class="s1">&#39;max_attempts&#39;</span><span class="p">:</span> <span class="mi">10</span><span class="p">,</span> <span class="s1">&#39;mode&#39;</span><span class="p">:</span> <span class="s1">&#39;standard&#39;</span><span class="p">})</span>
+<span class="n">s3</span> <span class="o">=</span> <span class="n">boto3</span><span class="o">.</span><span class="n">client</span><span class="p">(</span><span class="s1">&#39;s3&#39;</span><span class="p">,</span> <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">)</span>
+
+<span class="k">def</span> <span class="nf">download_from_s3</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">local_path</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;从 S3 下载，需处理 Requester Pays&quot;&quot;&quot;</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="c1"># 必须指定 RequestPayer=&#39;requester&#39;</span>
+        <span class="n">s3</span><span class="o">.</span><span class="n">download_file</span><span class="p">(</span>
+            <span class="n">Bucket</span><span class="o">=</span><span class="s1">&#39;commoncrawl&#39;</span><span class="p">,</span> 
+            <span class="n">Key</span><span class="o">=</span><span class="n">key</span><span class="p">,</span> 
+            <span class="n">Filename</span><span class="o">=</span><span class="n">local_path</span><span class="p">,</span> 
+            <span class="n">ExtraArgs</span><span class="o">=</span><span class="p">{</span><span class="s1">&#39;RequestPayer&#39;</span><span class="p">:</span> <span class="s1">&#39;requester&#39;</span><span class="p">}</span>
+        <span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;Downloaded: </span><span class="si">{</span><span class="n">key</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">ClientError</span> <span class="k">as</span> <span class="n">e</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">e</span><span class="o">.</span><span class="n">response</span><span class="p">[</span><span class="s1">&#39;Error&#39;</span><span class="p">][</span><span class="s1">&#39;Code&#39;</span><span class="p">]</span> <span class="o">==</span> <span class="s2">&quot;503&quot;</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="s2">&quot;S3 Slow Down. Retrying...&quot;</span><span class="p">)</span>
+            <span class="n">time</span><span class="o">.</span><span class="n">sleep</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">raise</span>
+</code></pre></div>
+
+<ol start="2">
+<li><strong>流式解析 WARC (使用 <code>warcio</code>)</strong>
+内存友好的解析方式，通过 HTTP 流式读取，无需下载落地文件。</li>
+</ol>
+<div class="codehilite"><pre><span></span><code><span class="kn">import</span> <span class="nn">requests</span>
+<span class="kn">from</span> <span class="nn">warcio.archiveiterator</span> <span class="kn">import</span> <span class="n">ArchiveIterator</span>
+
+<span class="k">def</span> <span class="nf">stream_warc</span><span class="p">(</span><span class="n">url</span><span class="p">):</span>
+    <span class="c1"># stream=True 是关键</span>
+    <span class="n">resp</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">url</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="c1"># warcio 自动处理 Multi-member Gzip</span>
+    <span class="k">for</span> <span class="n">record</span> <span class="ow">in</span> <span class="n">ArchiveIterator</span><span class="p">(</span><span class="n">resp</span><span class="o">.</span><span class="n">raw</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">record</span><span class="o">.</span><span class="n">rec_type</span> <span class="o">==</span> <span class="s1">&#39;response&#39;</span><span class="p">:</span>
+            <span class="n">uri</span> <span class="o">=</span> <span class="n">record</span><span class="o">.</span><span class="n">rec_headers</span><span class="o">.</span><span class="n">get_header</span><span class="p">(</span><span class="s1">&#39;WARC-Target-URI&#39;</span><span class="p">)</span>
+            <span class="c1"># 限制读取大小，防止内存爆炸 (如遇到 100MB 的 PDF)</span>
+            <span class="n">content</span> <span class="o">=</span> <span class="n">record</span><span class="o">.</span><span class="n">content_stream</span><span class="p">()</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="mi">10</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span><span class="p">)</span> 
+            <span class="c1"># ... 处理逻辑 ...</span>
+</code></pre></div>
+
+<hr />
+<h2 id="85-schema-rag">8.5 推荐数据 Schema (RAG 专用)</h2>
+<p>为了保证“外挂式 RAG”的标准化，建议将清洗后的数据转存为 <strong>JSONL</strong> 或 <strong>Parquet</strong>。</p>
+<h3 id="851-document-schema">8.5.1 清洗后文档 (Document Schema)</h3>
+<p>这是从 WARC/WET 解析出来后，存入数据湖的中间格式。</p>
+<div class="codehilite"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">&quot;doc_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;md5(url)&quot;</span><span class="p">,</span><span class="w">             </span><span class="c1">// 唯一主键</span>
+<span class="w">  </span><span class="nt">&quot;url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://example.com/...&quot;</span><span class="p">,</span><span class="w"> </span><span class="c1">// 原始链接</span>
+<span class="w">  </span><span class="nt">&quot;domain&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;example.com&quot;</span><span class="p">,</span><span class="w">          </span><span class="c1">// 用于分面过滤</span>
+<span class="w">  </span><span class="nt">&quot;crawl_id&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;CC-MAIN-2024-10&quot;</span><span class="p">,</span><span class="w">    </span><span class="c1">// 数据版本</span>
+<span class="w">  </span><span class="nt">&quot;fetch_date&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;2024-03-01&quot;</span><span class="p">,</span><span class="w">       </span><span class="c1">// 抓取时间</span>
+<span class="w">  </span><span class="nt">&quot;title&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Page Title&quot;</span><span class="p">,</span><span class="w">            </span><span class="c1">// 标题</span>
+<span class="w">  </span><span class="nt">&quot;text&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Cleaned content...&quot;</span><span class="p">,</span><span class="w">     </span><span class="c1">// 清洗的正文</span>
+<span class="w">  </span><span class="nt">&quot;lang&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;zh&quot;</span><span class="p">,</span><span class="w">                     </span><span class="c1">// 语言代码</span>
+<span class="w">  </span><span class="nt">&quot;meta&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">&quot;warc_file&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;path/to/warc&quot;</span><span class="p">,</span><span class="w">  </span><span class="c1">// 溯源：文件名</span>
+<span class="w">      </span><span class="nt">&quot;offset&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">123456</span><span class="p">,</span><span class="w">             </span><span class="c1">// 溯源：偏移量</span>
+<span class="w">      </span><span class="nt">&quot;length&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">5000</span><span class="w">                </span><span class="c1">// 溯源：长度</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<h3 id="852-sidecar-api-openapi">8.5.2 Sidecar API 定义 (OpenAPI 简版)</h3>
+<p>RAG 服务对外暴露的标准接口 (Dumb Pipe)。</p>
+<div class="codehilite"><pre><span></span><code><span class="nt">paths</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">/v1/retrieve</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">post</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">summary</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">检索相关文档片段</span>
+<span class="w">      </span><span class="nt">requestBody</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">content</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">application/json</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">schema</span><span class="p">:</span>
+<span class="w">              </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">object</span>
+<span class="w">              </span><span class="nt">properties</span><span class="p">:</span>
+<span class="w">                </span><span class="nt">query</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">}</span>
+<span class="w">                </span><span class="nt">top_k</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">integer</span><span class="p p-Indicator">,</span><span class="nt"> default</span><span class="p">:</span><span class="w"> </span><span class="nv">5</span><span class="p p-Indicator">}</span>
+<span class="w">                </span><span class="nt">filters</span><span class="p">:</span>
+<span class="w">                  </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">object</span>
+<span class="w">                  </span><span class="nt">properties</span><span class="p">:</span>
+<span class="w">                    </span><span class="nt">domain</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">array</span><span class="p p-Indicator">,</span><span class="nt"> items</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">}}</span>
+<span class="w">                    </span><span class="nt">lang</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">responses</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">200</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">content</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">application/json</span><span class="p">:</span>
+<span class="w">              </span><span class="nt">schema</span><span class="p">:</span>
+<span class="w">                </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">object</span>
+<span class="w">                </span><span class="nt">properties</span><span class="p">:</span>
+<span class="w">                  </span><span class="nt">results</span><span class="p">:</span>
+<span class="w">                    </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">array</span>
+<span class="w">                    </span><span class="nt">items</span><span class="p">:</span>
+<span class="w">                      </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">object</span>
+<span class="w">                      </span><span class="nt">properties</span><span class="p">:</span>
+<span class="w">                        </span><span class="nt">text</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">}</span>
+<span class="w">                        </span><span class="nt">score</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">number</span><span class="p p-Indicator">}</span>
+<span class="w">                        </span><span class="nt">source_url</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">}</span>
+<span class="w">                        </span><span class="nt">evidence_id</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">}</span>
+</code></pre></div>
+
+<hr />
+<h2 id="86-troubleshooting">8.6 故障排查决策树 (Troubleshooting)</h2>
+<p>当 Pipeline 挂掉或数据异常时，按此逻辑分支进行诊断。</p>
+<div class="codehilite"><pre><span></span><code>[ 问题开始 ]
+     |
+     +--- 1. 下载阶段报错?
+     |      +--- 403 Forbidden -&gt; 检查是否加了 {&#39;RequestPayer&#39;: &#39;requester&#39;} / 检查是否在 Public Bucket 上用了错误的签名
+     |      +--- 503 Slow Down -&gt; 并发太高 -&gt; 增加 Retry Backoff，减少线程数
+     |      +--- 速度极慢 -&gt; 检查是否使用了 HTTP 镜像而非 S3 内网 (data.commoncrawl.org vs s3://)
+     |
+     +--- 2. 解析阶段崩溃?
+     |      +--- &quot;Not a gzipped file&quot; -&gt; 检查下载是否完整 (Content-Length) -&gt; 确认库持 Multi-member Gzip
+     |      +--- 内存溢出 (OOM) -&gt; 遇到超大单条记录 (如 500MB JSON) -&gt; 设置 max_bytes 读取阈值
+     |      +--- 中文乱码 -&gt; 不要只信 Header 编码 -&gt; 使用 cchardet/ftfy 对 bytes 做探测
+     |
+     +--- 3. 检索效果差?
+     |      +--- 包含大量广告/菜单 -&gt; WET 清洗不彻底 -&gt; 引入 trafilatura/readability 重新提取
+     |      +--- 搜到大量重复内容 -&gt; URL 参数未归一化 -&gt; 引入 SimHash/MinHash 去重
+</code></pre></div>
+
+<hr />
+<h2 id="87">8.7 本章小结</h2>
+<p>本章为你提供了一套“外挂式 RAG”工程落地的生存工具包。</p>
+<ul>
+<li><strong>路径即地图</strong>：熟练掌握 <code>warc.paths.gz</code> 和 CDX API。</li>
+<li><strong>流式即生命</strong>：永远假定数据无法全部塞入内存，使用 Streaming 处理。</li>
+<li><strong>区域即金钱</strong>：在 <code>us-east-1</code> 处理 S3 数据可节省巨额流量费。</li>
+</ul>
+<hr />
+<h2 id="88">8.8 练习题</h2>
+<h3 id="_1">基础题</h3>
+<details>
+<summary><strong>习题 1：URL 构造 (点击展开)</strong></summary>
+<p><strong>题目</strong>：
+CDX 索引告诉你某条记录位于 <code>crawl-data/CC-MAIN-2023-50/segments/170067.67/warc/file.warc.gz</code>。请写出其完整的 HTTP 下载链接。</p>
+<p><strong>答案</strong>：
+<code>https://data.commoncrawl.org/crawl-data/CC-MAIN-2023-50/segments/170067.67/warc/file.warc.gz</code></p>
+</details>
+<details>
+<summary><strong>习题 2：Range Request 计算 (点击展开)</strong></summary>
+<p><strong>题目</strong>：
+记录的 <code>offset</code> 是 <code>1000</code>，<code>length</code> 是 <code>500</code>。HTTP Range 头应该怎么写？</p>
+<p><strong>答案</strong>：
+<code>Range: bytes=1000-1499</code>
+（注意：Range 是闭区间，<code>end = offset + length - 1</code>）</p>
+</details>
+<details>
+<summary><strong>习题 3：字段识别 (点击展开)</strong></summary>
+<p><strong>题目</strong>：
+如果你想根据网页的 HTTP 状态码（如 404）快速过滤数据，应该解析 WARC 还是 WAT？</p>
+<p><strong>答案</strong>：
+<strong>WAT</strong>。
+WAT 包含了计算好的元数据，其中的 <code>HTTP-Response-Metadata</code> 直接包含状态码，解析速度远快于下载完整的 WARC。</p>
+</details>
+<h3 id="_2">挑战题</h3>
+<details>
+<summary><strong>习题 4：增量更新策略 (点击展开)</strong></summary>
+<p><strong>题目</strong>：
+你的 RAG 系统已索引了 1 月份的数据。现在 2 月份发布了。如何利用 CDX 索引仅下载“新增”或“变动”的页面？</p>
+<p><strong>提示</strong>：比较 URL 和 Digest。</p>
+<p><strong>答案</strong>：</p>
+<ol>
+<li>遍历 2 月份的 CDX 列表。</li>
+<li>检查 URL 是否在旧索引中存在。</li>
+<li>如果存在，对比 CDX 中的 <code>digest</code> (SHA-1 内容哈希) 字段。</li>
+<li>仅下载 URL 不存在或 <code>digest</code> 发生变化的记录。</li>
+</ol>
+</details>
+<details>
+<summary><strong>习题 5：API 幂等性设计 (点击展开)</strong></summary>
+<p><strong>题目</strong>：
+Sidecar 提供了 <code>/ingest</code> 接口。如果不小心对同一份文档（内容相同，但上传请求 ID 不同）调用了两次，向量库里会出现两条重复数据。请设计一种机制避免这种“污染”。</p>
+<p><strong>答案</strong>：
+<strong>基于内容的确定性 ID</strong>。</p>
+<ol>
+<li>在写入前，对文档内容计算 Hash (如 <code>md5(url + text)</code>)。</li>
+<li>将此 Hash 作为向量库的主键 (ID)。</li>
+<li>第二次请求时，ID 相同，执行 <code>Upsert</code> (覆盖) 而非 <code>Insert</code> (新增)，从而保证数据唯一。</li>
+</ol>
+</details>
+<details>
+<summary><strong>习题 6：软 404 识别 (点击展开)</strong></summary>
+<p><strong>题目</strong>：
+很多页面 HTTP 状态码是 200，但内容显示“页面未找到”。如何工程化地过滤这些页面？</p>
+<p><strong>提示</strong>：Title 特征、SimHash。</p>
+<p><strong>答案</strong>：</p>
+<ol>
+<li><strong>Title 规则</strong>：过滤 Title 包含 "404", "Not Found", "页面不存在" 的记录。</li>
+<li><strong>正文长度</strong>：过滤正文长度极短（&lt; 50 字）的记录。</li>
+<li><strong>SimHash 聚类</strong>：软 404 页面通常是统一样式，对全量数据做 SimHash，超大簇（Cluster）通常是此类垃圾页。</li>
+</ol>
+</details>
+<hr />
+<h2 id="89-gotchas">8.9 常见陷阱 (Gotchas)</h2>
+<ol>
+<li>
+<p><strong>S3 流量费刺客</strong>：
+* <strong>陷阱</strong>：在本地电脑（非 AWS 环境）使用 <code>s3://</code> 协议大规模下载。
+* <strong>后果</strong>：产生巨额 Data Transfer Out 费用。
+* <strong>对策</strong>：本地开发用 HTTP 接口；生产跑数务必在 AWS <code>us-east-1</code> 开机器。</p>
+</li>
+<li>
+<p><strong>Date 的谎言</strong>：
+* <strong>陷阱</strong>：网页 HTML 里的“发布时间”经常解析错误或缺失。
+* <strong>对策</strong>：工程上应始终优先使用 <strong>CC 的 <code>WARC-Date</code> (抓取时间)</strong> 作为数据的版本基准，因为它绝对可靠且格式统一。</p>
+</li>
+<li>
+<p><strong>WET 编码陷阱</strong>：
+* <strong>陷阱</strong>：尽管 WET 声称是 UTF-8，但源头转换错误可能导致里面包含 <code>\ufffd</code> (Replacement Character)。
+* <strong>对策</strong>：Embedding 前需再次清洗，丢弃由大量无效字符组成的文本。</p>
+</li>
+</ol>
+<hr />
+<p><a href="https://www.google.com/search?q=index.html">返回目录</a> | <a href="https://www.google.com/search?q=chapter7.html">上一章：评测与迭代</a></p>
+            </article>
+            
+            <nav class="page-nav"><a href="chapter7.html" class="nav-link prev">← 第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a><a href="CLAUDE.html" class="nav-link next">Untitled →</a></nav>
+        </main>
+    </div>
+</body>
+</html>

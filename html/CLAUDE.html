@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="./">
+    <title>Untitled</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/highlight.css">
+    <script src="assets/script.js" defer></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$']],
+                displayMath: [['$$', '$$']],
+                processEscapes: false,
+                packages: {'[+]': ['noerrors', 'ams']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process'
+            },
+            loader: {
+                load: ['[tex]/noerrors', '[tex]/ams']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="container">
+        <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <h3>目录</h3>
+                <button id="sidebar-toggle" class="sidebar-toggle">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="sidebar-search-input" placeholder="搜索..." autocomplete="off">
+            </div>
+            <div id="tree-container">
+                <ul class="nav-list"><li class=""><a href="index.html">基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a></li><li class=""><a href="chapter1.html">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</a></li><li class=""><a href="chapter2.html">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心）</a></li><li class=""><a href="chapter3.html">第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a></li><li class=""><a href="chapter4.html">[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a></li><li class=""><a href="chapter5.html">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a></li><li class=""><a href="chapter6.html">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</a></li><li class=""><a href="chapter7.html">第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a></li><li class=""><a href="chapter8.html">[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></li><li class="active"><a href="CLAUDE.html">Untitled</a></li></ul>
+            </div>
+        </nav>
+        
+        <main class="content">
+            <article>
+                <p>（交流可以用英文，所有文档中文）</p>
+<h2 id="_1">项目目标</h2>
+<p>编写一份面向基于 Common Crawl 做一个外挂 RAG为主题的中文教程markdown，要包含 CC 数据的完整细节。
+要包含大量的习题和参考答案（答案默认折叠）。</p>
+<p>文件组织是 index.md + chapter1.md + ...
+不写代码。
+提供 rule-of-thumb。</p>
+<h2 id="_2">章节结构要求</h2>
+<p>每个章节应包含：</p>
+<ol>
+<li><strong>开篇段落</strong>：简要介绍本章内容和学习目标</li>
+<li><strong>文字论述</strong>：以文字论述为主，适当配上ASCII 图说明。</li>
+<li><strong>本章小结</strong>：总结关键概念和公式</li>
+<li><strong>练习题</strong>：
+   - 每章包含6-8道练习题
+   - 50%基础题（帮助熟悉材料）
+   - 50%挑战题（包括开放性思考题）
+   - 每题提供提示（Hint）
+   - 答案默认折叠，不包含代码</li>
+<li><strong>常见陷阱与错误</strong> (Gotchas)：每章包含该主题的常见错误和调试技巧</li>
+</ol>
+            </article>
+            
+            <nav class="page-nav"><a href="chapter8.html" class="nav-link prev">← [第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></nav>
+        </main>
+    </div>
+</body>
+</html>

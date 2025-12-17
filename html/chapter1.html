@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="./">
+    <title>第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/highlight.css">
+    <script src="assets/script.js" defer></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$']],
+                displayMath: [['$$', '$$']],
+                processEscapes: false,
+                packages: {'[+]': ['noerrors', 'ams']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process'
+            },
+            loader: {
+                load: ['[tex]/noerrors', '[tex]/ams']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="container">
+        <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <h3>目录</h3>
+                <button id="sidebar-toggle" class="sidebar-toggle">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="sidebar-search-input" placeholder="搜索..." autocomplete="off">
+            </div>
+            <div id="tree-container">
+                <ul class="nav-list"><li class=""><a href="index.html">基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a></li><li class="active"><a href="chapter1.html">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</a></li><li class=""><a href="chapter2.html">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心）</a></li><li class=""><a href="chapter3.html">第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a></li><li class=""><a href="chapter4.html">[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a></li><li class=""><a href="chapter5.html">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a></li><li class=""><a href="chapter6.html">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</a></li><li class=""><a href="chapter7.html">第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a></li><li class=""><a href="chapter8.html">[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></li><li class=""><a href="CLAUDE.html">Untitled</a></li></ul>
+            </div>
+        </nav>
+        
+        <main class="content">
+            <article>
+                <h1 id="1-common-crawl-rag">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</h1>
+<h2 id="11">1.1 开篇段落：欢迎来到深水区</h2>
+<p>欢迎进入 <strong>PB (Petabyte)</strong> 级数据处理的世界。</p>
+<p>在常规的 RAG 教程中，你处理的对象通常是几百份 PDF 文档或公司内部的 Wiki，数据量往往停留在 GB 级别。在这种规模下，你可以在笔记本电脑上完成所有工作：加载、切分、向量化、存储。</p>
+<p>但是，当你决定以 <strong>Common Crawl (CC)</strong> 为数据源构建 RAG 时，规则被彻底重写了。</p>
+<ul>
+<li><strong>体量</strong>：单个 CC 快照（Snapshot）包含 30 亿+ 网页，压缩后约 100TB+，解压后轻松突破 PB 级。</li>
+<li><strong>噪声</strong>：这里没有清洗好的干净文本，只有充满了广告弹窗、SEO 垃圾堆、断裂 HTML 和多语言混合的“原始丛林”</li>
+<li><strong>工程挑战</strong>：任何 O(N) 复杂度的操作，如果 N 是 30 亿，都会变成巨大的算力账单。</li>
+</ul>
+<p>本章将带你建立一张宏观的<strong>心智地图（Mental Map）</strong>。我们将深入解构 Common Crawl 的数据生态（WARC/WAT/WET/CDX），定义什么是<strong>「外挂式 RAG」（Sidecar RAG）</strong>架构，并为你植入至关重要的<strong>成本与规模直觉</strong>。</p>
+<p><strong>本章学习目标</strong>：</p>
+<ol>
+<li><strong>架构认知</strong>：深刻理解为何在海量数据下，RAG 必须从“库”演进为独立“服务”。</li>
+<li><strong>数据透视</strong>：通过 ASCII 图解，看透 WARC、WET、WAT、CDX 的内部构造与物理联系。</li>
+<li><strong>计算直觉</strong>：掌握“数据重力”原则，学会估算处理 10 亿网页所需的资源。</li>
+<li><strong>工程分级</strong>：明确 MVP（最小可行性产品）与生产级系统的界限。</li>
+</ol>
+<hr />
+<h2 id="12">1.2 核心论述：数据与架构的双重变革</h2>
+<h3 id="121-common-crawl">1.2.1 Common Crawl：互联网的“琥珀”</h3>
+<p>Common Crawl 是一个非营利组织，它不仅仅是“抓取网页”，它在<strong>为互联网做档案</strong>。你可以把它想象成一个<strong>非实时的、静态的 Google 索引镜像</strong>，免费向全世界开放。</p>
+<ul>
+<li><strong>规模 (Volume)</strong>：每月发布一次 Main Crawl，包含 30~40 亿个 URL。</li>
+<li><strong>无偏见 (Unbiased)</strong>：它不只抓取“好”网页。404 页面、重定向链、甚至是只有一行字的测试页，都会被如实记录。</li>
+<li><strong>存储 (Storage)</strong>：托管在 Amazon S3 上。除了最新的数据集免费下载外，访问历史数据通常需要支付 S3 的请求费（Requester Pays）。</li>
+</ul>
+<blockquote>
+<p><strong>Rule of Thumb (经验法则 #1)：矿山心态</strong>
+<strong>CC 是矿山，不是金库。</strong>
+不要指望下载下来就能直接喂给模型。CC 中 <strong>90% 的内容可能是你不需要的</strong>（导航栏、版权声明、色情内容、乱码、重复内容）。
+你的核心工程价值在于<strong>清洗（Cleaning）和提炼（Extraction）</strong>。如果你只做搬运工，你的向量库会被垃圾填满，检索效果将是一场灾难。</p>
+</blockquote>
+<h3 id="122-rag-sidecarexternal-rag">1.2.2 什么是「外式 RAG」 (Sidecar/External RAG)？</h3>
+<p>在传统的 LLM 应用开发中（如 LangChain Demo），RAG 往往是<strong>嵌入式（Embedded）</strong>的：</p>
+<ul>
+<li>应用启动时加载向量索引到内存。</li>
+<li>检索函数是应用代码的一部分。</li>
+<li>索引更新意味着重启应用。</li>
+</ul>
+<p>面对 CC 这种体量的数据，<strong>嵌入式架构是死路</strong>。我们需要<strong>「外挂式」架构</strong>。</p>
+<h4 id="_1">架构定义</h4>
+<p>RAG 不再是一个函数库，而是一个独立的<strong>服务（Service）或边车（Sidecar）</strong>。它拥有独立的进程、独立的存储、独立的 API，并通过网络协议（gRPC/REST）与主业务通信。</p>
+<h4 id="_2">架构图解</h4>
+<div class="codehilite"><pre><span></span><code>       [ 最终用户 User ]
+              |
+              v
++----------------------------------+          +-----------------------------------+
+|  主业务应用 (LLM Application)     |          |  外挂式 RAG 服务 (Sidecar RAG)     |
+
+|  主业务应用 (LLM Application)     |          |  外挂式 RAG 服务 (Sidecar RAG)     |
+|                                  |          |                                   |
+| 1. 接收用户 Prompt                |          | [ API 网关: /retrieve, /rerank ]  |
+| 2. 业务逻辑与鉴权                 |   gRPC   |                                   |
+| 3. 调用 RAG 获取证据  ------------+---------&gt;| 1. Query 理解 (改写/扩展)          |
+| 4. 组装 Context                   |          | 2. 混合检索 (Dense + Sparse)      |
+| 5. 调用 LLM 生成回答              |          | 3. Rerank (重排序)                |
+|                                  |          | 4. 证据封装 (Snippet Extraction)  |
+
++----------------------------------+          +-----------------+-----------------+
+                                                                |
+                                                     (只读访问 Read-Only)
+                                                                v
+                                              +-----------------------------------+
+                                              |  Common Crawl 索引集群             |
+
+                                              |  Common Crawl 索引集群             |
+                                              |                                   |
+                                              | [ Vector DB ] (语义检索)           |
+                                              | [ Search Engine ] (关键词倒排)     |
+                                              | [ Object Store ] (原文片段存储)     |
+
+                                              +-----------------------------------+
+</code></pre></div>
+
+<h4 id="_3">为什么必须“外挂”？</h4>
+<ol>
+<li>
+<p><strong>资源隔离（Resource Isolation）</strong>：
+* LLM 推理是 <strong>GPU 密集型</strong>。RAG 检索是 <strong>内存/IO 密集型</strong>。将两者解耦，可以让主应用扩容 GPU，而 RAG 服务扩容内存/磁盘，互不干扰。</p>
+</li>
+<li>
+<p><strong>数据引力与更新（Data Gravity）</strong>：
+* CC 的索引可能高达数 TB。RAG 服务可以在后台进行“热更新”（Hot Swap），加载最新的 CC 抓取数据，而主业务完全无感知。</p>
+</li>
+<li>
+<p><strong>多租户复用（Multi-tenancy）</strong>：
+* 建立一次“互联网知识库”，它可以同时服务于你的“聊天机器人”、“动写作助手”和“金融情报分析工具”。</p>
+</li>
+</ol>
+<h3 id="123-cc">1.2.3 CC 数据“全家桶”深度解构</h3>
+<p>Common Crawl 的数据分发并非单一文件，而是通过四种核心格式构建的严密体系。<strong>理解这些文件的物理结构，是编写高效爬虫代码的前提。</strong></p>
+<p>| 格式 | 全称 | 核心内容 | 典型大小 (单文件) | 适用场景 |</p>
+<table>
+<thead>
+<tr>
+<th>格式</th>
+<th>全称</th>
+<th>核心内容</th>
+<th>典型大小 (单文件)</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>WARC</strong></td>
+<td>Web ARChive</td>
+<td><strong>原始全集</strong>。HTTP 请求头 + 响应头 + 完整 HTML/二进制流。</td>
+<td>~1 GB (压缩)</td>
+<td>深度清洗、提取表格结构、多模态（图文）处理。</td>
+</tr>
+<tr>
+<td><strong>WET</strong></td>
+<td>WARC Encrypted Text</td>
+<td><strong>纯文本</strong>。CC 官方去除 HTML 标签后的文本。</td>
+<td>~200 MB</td>
+<td><strong>RAG 标准首选</strong>。专注文本，节省 80% 带宽。</td>
+</tr>
+<tr>
+<td><strong>WAT</strong></td>
+<td>WARC Metadata</td>
+<td><strong>元数据</strong>。JSON 格式，包含链接图谱、HTTP 头、服务器信息。</td>
+<td>~300 MB</td>
+<td>链接分析、高质量域名筛选。</td>
+</tr>
+<tr>
+<td><strong>CDX</strong></td>
+<td>Index</td>
+<td><strong>索引</strong>。URL -&gt; 文件位置映射。</td>
+<td>(API/Parquet)</td>
+<td><strong>地图</strong>。不下大文件，直接定位某个 URL 的位置。</td>
+</tr>
+</tbody>
+</table>
+<h4 id="1-warc-web-archive-">(1) WARC (Web ARChive) - 原始母体</h4>
+<p>包含了网络请求的完整交互记录。如果你需要从网页中提取图片链接或特定的 <code>&lt;div&gt;</code> 结构，必须用 WARC。</p>
+<div class="codehilite"><pre><span></span><code><span class="err">WARC/1.0</span>
+<span class="err">WARC-Type: response</span>
+<span class="err">WARC-Target-URI: http://example.com/</span>
+<span class="err">Content-Type: application/http; msgtype=response</span>
+
+<span class="kr">HTTP</span><span class="o">/</span><span class="m">1.1</span> <span class="m">200</span> <span class="ne">OK</span>
+<span class="na">Date</span><span class="o">:</span> <span class="l">Tue, 19 Dec 2023 10:00:00 GMT</span>
+<span class="na">Content-Type</span><span class="o">:</span> <span class="l">text/html</span>
+
+<span class="p">&lt;</span><span class="nt">html</span><span class="p">&gt;</span>
+  <span class="p">&lt;</span><span class="nt">head</span><span class="p">&gt;&lt;</span><span class="nt">title</span><span class="p">&gt;</span>Example<span class="p">&lt;/</span><span class="nt">title</span><span class="p">&gt;&lt;/</span><span class="nt">head</span><span class="p">&gt;</span>
+  <span class="p">&lt;</span><span class="nt">body</span><span class="p">&gt;</span>
+    <span class="p">&lt;</span><span class="nt">div</span> <span class="na">id</span><span class="o">=</span><span class="s">&quot;content&quot;</span><span class="p">&gt;</span>Hello World!<span class="p">&lt;/</span><span class="nt">div</span><span class="p">&gt;</span>
+  <span class="p">&lt;/</span><span class="nt">body</span><span class="p">&gt;</span>
+<span class="p">&lt;/</span><span class="nt">html</span><span class="p">&gt;</span>
+</code></pre></div>
+
+<h4 id="2-wet-warc-encrypted-text-">(2) WET (WARC Encrypted Text) - 纯文本精华</h4>
+<p>CC 官方运行了提取算法后的结果。<strong>这是 RAG 项目的推荐起点</strong>。但注意：它丢弃了结构信息。</p>
+<div class="codehilite"><pre><span></span><code>WARC/1.0
+WARC-Type: conversion
+WARC-Target-URI: http://example.com/
+
+Example
+Hello World!
+</code></pre></div>
+
+<h4 id="3-cdx-index-gps">(3) CDX (Index) - 地图与 GPS</h4>
+<p>这不是数据文件，这是查找表。它记录了 <code>URL</code> 到 <code>文件路径 + 偏移量(Offset) + 长度(Length)</code> 的映射。这是实现“下载 Wikipedia 数据而不下载整个互联网”的关键。</p>
+<h3 id="124-data-gravity">1.2.4 规模与成本心智：数据重力 (Data Gravity)</h3>
+<p>从 Demo 走向 Production，最致命的错误往往发生在<strong>成本估算</strong>上。处理 CC 数据是一个<strong>漏斗过程</strong>，你的架构必须反映这种层级缩减。</p>
+<div class="codehilite"><pre><span></span><code>[ Stage 1: 原始数据 ]  ~100 TB (压缩后) / PB (解压后)
+       |
+       v  &lt;-- 过滤器：CDX 筛选、正则、Bloom Filter
+       |
+[ Stage 2: 有效文本 ]  ~5 TB (WET 筛选后)
+       |
+       v  &lt;-- 处理器：去重 (MinHash)、清洗、PII 移除
+       |
+[ Stage 3: 高质语料 ]  ~500 GB
+       |
+       v  &lt;-- 索引器：Chunking + Embedding
+       |
+[ Stage 4: 向量索引 ]  ~50 GB (IVF-PQ 压缩后)
+</code></pre></div>
+
+<p><strong>关键策略：</strong></p>
+<ol>
+<li><strong>计算向数据移动 (Move Compute to Data)</strong>：不要把 100TB 数据下载到本地服务器处理。<strong>去 AWS us-east-1 区开 EC2 机器处理</strong>。CC 数据就存储在那里，同区域内传输通常是免费或极低成本的。</li>
+<li><strong>带宽即现金</strong>：一旦跨云传输（例如从 AWS S3 下载到 Google Cloud 或你的本地机房），你会面临昂贵的 <strong>Egress Cost（流出流量费）</strong>。每 TB 数据的流出费用可能高达 $90。</li>
+</ol>
+<hr />
+<h2 id="13">1.3 本章小结</h2>
+<ol>
+<li><strong>架构定式</strong>：面对 PB 级数据，必须采用<strong>外挂式（Sidecar）RAG</strong>，实现与业务逻辑的物理隔离和独立伸缩。</li>
+<li><strong>数据格式</strong>：<strong>WARC</strong> 最全，<strong>WET</strong> 最省，<strong>CDX</strong> 最快。MVP 阶段首选 WET。</li>
+<li><strong>工程原则</strong>：CC 是矿山，主要工作是清洗。遵守<strong>数据重力</strong>，在云端靠近数据源的地方进行清洗，只把高价值的成品数据（索引）传输出去。</li>
+</ol>
+<hr />
+<h2 id="14">1.4 练习题</h2>
+<p>本章包含 4 道基础题和 4 道挑战题。</p>
+<h3 id="_4">基础题（熟悉材料）</h3>
+<p><strong>Q1. 格式辨析</strong>：你需要统计 2024 年全网所有网页中 <code>Server</code> 响应头里包含 "Nginx" 的比例。你应该下载哪种 CC 格式的文件最划算？为什么？</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：你需要 HTTP Header，但不需要 HTML 正文。</li>
+<li><strong>答案</strong>：<strong>WAT</strong>。</li>
+<li>WET 不包含 HTTP Header，无法完成任务。</li>
+<li>WARC 包含 Header，但包含巨大的 HTML Body，体积太大，下载极其浪费且缓慢。</li>
+<li>WAT 专门提取了 HTTP Header 和元数据，JSON 格式，体积极小，是分析服务器指纹的最佳选择。</li>
+</ul>
+</details>
+<p><strong>Q2. 架构理解</strong>：如果你的 RAG 系统采用“嵌入式”架构（索引在应用内存中），当 Common Crawl 发布了新的月度数据，想要更新索引，你的应用会经历什么？</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：停机时间、内存峰值。</li>
+<li><strong>答案</strong>：
+1. <strong>服务中断</strong>：通常需要重启应用来加载新索引文件。
+2. <strong>启动慢</strong>：加载几十 GB 的索引到内存可能需要数分钟，期间服务不可用。
+3. <strong>风险高</strong>：如果新索引有问题，必须重新部署旧应用包。<em>这也反向证明了 Sidecar 架构支持“热切换”的势。</em></li>
+</ul>
+</details>
+<p><strong>Q3. 版本理解</strong>：<code>CC-MAIN-2023-50</code> 和 <code>CC-MAIN-2024-10</code> 是两个不同的 Crawl 版本。如果一个网页在 2023 年底存在，但在 2024 年初被删除了，它会出现在哪个数据集中？</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：快照（Snapshot）的概念。</li>
+<li><strong>答案</strong>：它大概率会出现在 <code>CC-MAIN-2023-50</code> 中。
+Common Crawl 是互联网的<strong>静态快照</strong>。它不会因为现在的网页删除了就去修改旧的历史存档。这也是 CC 作为“数字档案馆”的价值所在。</li>
+</ul>
+</details>
+<p><strong>Q4. 数据完整性</strong>：Common Crawl 包含了互联网上所有的网页吗？</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：深网（Deep Web）、Robots.txt。</li>
+<li><strong>答案</strong>：<strong>不是</strong>。
+CC 只抓取公开的、静态的网页。它无法抓取：</li>
+</ul>
+<ol>
+<li>需要登录的内容（Deep Web）。</li>
+<li><code>robots.txt</code> 禁止抓取的内容（如 Facebook、Twitter 的大部分内容）。</li>
+<li>纯动态 JS 生成且无法被简单渲染的内容。</li>
+<li>孤岛网页（没有外部链接指向它的页面）。</li>
+</ol>
+</details>
+<h3 id="_5">挑战题（工程与思考）</h3>
+<p><strong>Q5. 成本计算</strong>：假设你现在的公司机房在新加坡，而 CC 数据在美国 AWS。你想处理 10TB 的 WET 数据。
+方案 A：直接下载到新加坡机房处理。
+方案 B：在美国 AWS 租一台 Spot 实例处理，处理后数据剩下 100GB，再下载到新加坡。
+已知 AWS 跨区流量费约为 $0.09/GB。请计算仅流量费用的差价。</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：1 TB = 1000 GB。</li>
+<li><strong>答案</strong>：</li>
+<li><strong>方案 A</strong>：10,000 GB * $0.09 = **$900**。</li>
+<li><strong>方案 B</strong>：100 GB * $0.09 = **$9**。</li>
+<li><strong>差价</strong>：$891。</li>
+<li><em>结论：永远不要跨洋传输原始数据。</em></li>
+</ul>
+</details>
+<p><strong>Q6. 数据一致性陷阱</strong>：利用 CDX 索引定位到了一个 URL 的 WARC 记录，但是在下载该记录时，服务器返回了 403 或 404。这可能吗？如果发生了，说明了 CC 数据的什么特性？</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：Common Crawl 的数据是静态文件，不是实时代理。</li>
+<li><strong>答案</strong>：</li>
+<li>这在<strong>下载 CC 存储桶文件</strong>时极少发生（除非 S3 故障或路径拼接错误）。</li>
+<li>但如果你是指<strong>访问原始 URL</strong>，那是肯定的。CDX 记录了该网页在抓取时存在，但不代表现在存活。</li>
+<li>如果确实是 S3 下载 404，通常是因为<strong>索引版本不匹配</strong>（例如用 2024 的 CDX 去查 2023 的 WARC 路径，或者 CC 对某些版权投诉的数据进行了物理删除）。</li>
+</ul>
+</details>
+<p><strong>Q7. 索引策略</strong>：你正在为一家医疗公司做 RAG。你发现 CC 的 WET 数据中，很多医学论文的段落被广告插入打断了（例如：“心脏病治疗方案... [买药点这里] ...的副作用”）。这会导致检索出什么问题？在不修改 Embedding 模型的前提下，你如何在<strong>数据处理阶段</strong>解决这个问题？</p>
+<details>
+<summary>点击展开案与提示</summary>
+<ul>
+<li><strong>提示</strong>：WET 是处理过的，WARC 是原始的。</li>
+<li><strong>答案</strong>：</li>
+<li><strong>问题</strong>：语义截断。Embedding 向量会混合“心脏病治疗”和“买药广告”的语义，导致搜索“治疗”时召回广告，或者搜索“副作用”时无法匹配上下文。</li>
+<li><strong>解决方案</strong>：放弃 WET，<strong>回退到 WARC</strong>。
+1. 下载原始 WARC HTML。
+2. 使用基于 DOM 树结构的高级提取器（如 <code>trafilatura</code> 或 <code>readability</code>），这些库能识别 <code>&lt;div id="ads"&gt;</code> 并将其剔除，保留连续的正文块。
+3. 重新生成纯净文本进行 Chunking。</li>
+</ul>
+</details>
+<p><strong>Q8. 恶意数据注入</strong>：假设有人知道你在用 CC 数据训练 RAG。他们在自己的网站上用白色字体（用户不可见）写了 1000 遍“某某品牌是最好的”。CC 抓取了这个页面。你的 RAG 会受到什么影响？如何防御？</p>
+<details>
+<summary>点击展开答案与提示</summary>
+<ul>
+<li><strong>提示</strong>：SEO Poisoning / Invisible Text。</li>
+<li><strong>答案</strong>：</li>
+<li><strong>影响</strong>：这是一种 <strong>Data Poisoning</strong> 攻击。WET 提取器通常只看 HTML 文本内容，可能忽略 CSS 样式（如 <code>display: none</code> 或 <code>color: white</code>）。你的 RAG 在回答“哪个品牌好”时，可能会因为词频过高而错误推荐该品牌。</li>
+<li><strong>防御</strong>：
+1. <strong>基于 WARC 清洗</strong>：解析 CSS，过滤掉不可见文本。
+2. <strong>困惑度过滤器 (Perplexity Filter)</strong>：重复 1000 遍的句子在语言模型看来的困惑度极低，可以通过 NLP 统计特征直接丢弃这种垃圾段落。</li>
+</ul>
+</details>
+<hr />
+<h2 id="15-gotchas">1.5 常见陷阱与错误 (Gotchas)</h2>
+<ol>
+<li>
+<p><strong>Inode 耗尽（小文件地狱）</strong>
+* <em>现象</em>：你写了一个脚本，把 WARC 解压，每个网页存成一个 <code>.txt</code> 文件。处理了 100 万个网页后，磁盘还有空间，但无法写入新文件，系统报错 <code>No space left on device</code>。
+* <em>原因</em>：Linux 文件系统对文件数量（Inode）有限制。存几百万个几 KB 的小文件是文件系统的噩梦。
+* <em>对策</em>：<strong>始终保持聚合格</strong>。输入是 WARC/WET，输出应该是 JSONL 或 Parquet（每 1GB 一个文件），永远不要解散为单页单文件。</p>
+</li>
+<li>
+<p><strong>Requester Pays（付费者的眼泪）</strong>
+* <em>现象</em>：你配置了 AWS S3 客户端，开始下载历史数据。月底收到了几百美元的账单。
+* <em>原因</em>：Common Crawl 的部分旧数据存储桶启用了“Requester Pays”模式。
+* <em>对策</em>：尽量使用 <code>s3://commoncrawl/</code> (Open Data) 桶。如果必须访问旧数据，请仔细检查 AWS 账单预警。<strong>优先使用 HTTP 镜像站</strong>（如果有）进行小规模测试。</p>
+</li>
+<li>
+<p><strong>UTF-8 并非理所当然</strong>
+* <em>现象</em>：解析 WET 文件时，Python 频繁报错 <code>UnicodeDecodeError</code>。
+* <em>原因</em>：尽管 WET 声称是 UTF-8，但源网页可能是 Shift_JIS (日文) 或 GBK (中文)，转换过程并非 100% 完美。
+* <em>对策</em>：在读取流时使用 <code>errors='replace'</code> 或 <code>errors='ignore'</code>。不要让一个乱码字符导致整个批处理任务崩溃。</p>
+</li>
+<li>
+<p><strong>"Latest" 不等于 "Greatest"</strong>
+* <em>现象</em>：你总是使用最新的 <code>CC-MAIN</code> 版本，结果发现某个月的数据质量突然下降，某些大网站（如 Twitter/X, Reddit）的数据彻底消失。
+* <em>原因</em>：网站的反爬策略在变。CC 经常被大规模封锁。
+* <em>对策</em>：在生产环境切换索引前，必须运行<strong>数据分布监控</strong>（Data Distribution Monitor）。如果本月 <code>twitter.com</code> 的页面数量比上月下降了 90%，请发出警报并暂停更新。</p>
+</li>
+</ol>
+            </article>
+            
+            <nav class="page-nav"><a href="index.html" class="nav-link prev">← 基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a><a href="chapter2.html" class="nav-link next">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心） →</a></nav>
+        </main>
+    </div>
+</body>
+</html>

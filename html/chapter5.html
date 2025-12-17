@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="./">
+    <title>[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/highlight.css">
+    <script src="assets/script.js" defer></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$']],
+                displayMath: [['$$', '$$']],
+                processEscapes: false,
+                packages: {'[+]': ['noerrors', 'ams']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process'
+            },
+            loader: {
+                load: ['[tex]/noerrors', '[tex]/ams']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="container">
+        <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <h3>目录</h3>
+                <button id="sidebar-toggle" class="sidebar-toggle">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="sidebar-search-input" placeholder="搜索..." autocomplete="off">
+            </div>
+            <div id="tree-container">
+                <ul class="nav-list"><li class=""><a href="index.html">基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a></li><li class=""><a href="chapter1.html">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</a></li><li class=""><a href="chapter2.html">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心）</a></li><li class=""><a href="chapter3.html">第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a></li><li class=""><a href="chapter4.html">[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a></li><li class="active"><a href="chapter5.html">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a></li><li class=""><a href="chapter6.html">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</a></li><li class=""><a href="chapter7.html">第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a></li><li class=""><a href="chapter8.html">[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></li><li class=""><a href="CLAUDE.html">Untitled</a></li></ul>
+            </div>
+        </nav>
+        
+        <main class="content">
+            <article>
+                <h1 id="5-hybrid-rag"><a href="https://www.google.com/search?q=chapter5.html">第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）</a></h1>
+<h2 id="1">1. 开篇段落：从“搜索”到“寻宝”</h2>
+<p>在上一章中，我们将 Common Crawl 的原始数据清洗、切分并转化为了存储在数据库中的数亿个“切片（Chunks）”。现在的挑战是：当用户发起提问时，如何在 <strong>200-500 毫秒</strong> 内，从这亿万个切片中精准定位出 Top-5 个“证据片段”。</p>
+<p>对于基于 Common Crawl 的外挂式 RAG，检索不仅仅是“寻找相似”，更是一场<strong>对抗噪声的战争</strong>。
+CC 数据中充斥着：</p>
+<ol>
+<li><strong>SEO 垃圾与内容农场</strong>：关键词堆砌完美，但毫无语义价值。</li>
+<li><strong>过时信息</strong>：2015 年的软件教程在今天可能是错误的。</li>
+<li><strong>多义性陷阱</strong>：同样是 "Driver"，在技术文档里是驱动程序，在新闻里是卡车司机。</li>
+<li><strong>长尾实体</strong>：特定的错误码（<code>0x80040e14</code>）、过时的产品型号，纯向量模型往往“视而不见”。</li>
+</ol>
+<p>本章将构建一个<strong>漏斗型（Funnel-based）</strong> 的混合检索系统。我们将不再做选择题（向量还是倒排？），而是学习如何将它们结合，利用 <strong>RRF（倒数排名融合）</strong>、<strong>Cross-Encoder 重排序</strong> 以及 <strong>后处理去重</strong> 技术，打造一个高召回、高精度的工业级检索引擎。</p>
+<hr />
+<h2 id="2">2. 文字论述</h2>
+<h3 id="21-the-retrieval-funnel">2.1 核心架构：漏斗模型 (The Retrieval Funnel)</h3>
+<p>面对 CC 这种规模的数据，没有任何单一模型能同时满足“高召回”、“高精度”和“低延迟”。最实用的工程架构是<strong>漏斗模型</strong>：通过多级筛选，逐层减少数据量，逐层增加计算复杂度。</p>
+<div class="codehilite"><pre><span></span><code><span class="k">[</span><span class="c"> User Query </span><span class="k">]</span><span class="c"> &quot;iPhone 14 screen flicker fix&quot;</span>
+<span class="c">      │</span>
+<span class="c">      ▼</span>
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">| 1</span><span class="nt">.</span><span class="c"> Query Pre</span><span class="nb">-</span><span class="c">processing (查询预处理)                  |</span>
+
+<span class="c">| 1</span><span class="nt">.</span><span class="c"> Query Pre</span><span class="nb">-</span><span class="c">processing (查询预处理)                  |</span>
+<span class="c">| </span><span class="nb">-----------------------------------------------------</span><span class="c"> |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> 意图识别 (Intent): &quot;Troubleshooting&quot;                |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> 扩展 (Expansion): &quot;flickering display&quot;</span><span class="nt">,</span><span class="c"> &quot;iOS bug&quot;   |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> 实体抽取 (NER): &quot;iPhone 14&quot; (作为硬过滤器)           |</span>
+
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">      │</span>
+<span class="c">      ▼</span>
+<span class="nb">+---------------------------+</span><span class="c">   </span><span class="nb">+---------------------------+</span>
+<span class="c">| 2a</span><span class="nt">.</span><span class="c"> Dense Retrieval       |   | 2b</span><span class="nt">.</span><span class="c"> Sparse Retrieval      |</span>
+<span class="c">| (Vector / Embedding)      |   | (BM25 / Splade)           |</span>
+
+<span class="c">| (Vector / Embedding)      |   | (BM25 / Splade)           |</span>
+<span class="c">| </span><span class="nb">-------------------------</span><span class="c"> |   | </span><span class="nb">-------------------------</span><span class="c"> |</span>
+<span class="c">| 捕捉语义关联              |   | 捕捉精准关键词/ID/型号    |</span>
+<span class="c">| (Top</span><span class="nb">-</span><span class="c">200)                 |   | (Top</span><span class="nb">-</span><span class="c">200)                 |</span>
+
+<span class="nb">+---------------------------+</span><span class="c">   </span><span class="nb">+---------------------------+</span>
+<span class="c">      │                           │</span>
+<span class="c">      </span><span class="nb">+-------------+-------------+</span>
+<span class="c">                    │</span>
+<span class="c">                    ▼</span>
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">| 3</span><span class="nt">.</span><span class="c"> Fusion &amp; Filtering (融合与粗筛)                    |</span>
+
+<span class="c">| 3</span><span class="nt">.</span><span class="c"> Fusion &amp; Filtering (融合与粗筛)                    |</span>
+<span class="c">| </span><span class="nb">-----------------------------------------------------</span><span class="c"> |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> RRF (Reciprocal Rank Fusion) 归一化排名             |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> Metadata Filter: 过滤掉非英文、2020年前的旧闻       |</span>
+<span class="c">| </span><span class="nb">-</span><span class="nv">&gt;</span><span class="c"> 合并为 Pool (Top</span><span class="nb">-</span><span class="c">100)                              |</span>
+
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">      │</span>
+<span class="c">      ▼</span>
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">| 4</span><span class="nt">.</span><span class="c"> Reranking (精排重排序) </span><span class="nb">-</span><span class="c"> 质量守门员                |</span>
+
+<span class="c">| 4</span><span class="nt">.</span><span class="c"> Reranking (精排重排序) </span><span class="nb">-</span><span class="c"> 质量守门员                |</span>
+<span class="c">| </span><span class="nb">-----------------------------------------------------</span><span class="c"> |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> Cross</span><span class="nb">-</span><span class="c">Encoder 模型 (BERT</span><span class="nb">-</span><span class="c">based)                     |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> 深度语义交互，剔除 &quot;只有关键词没有答案&quot; 的垃圾页    |</span>
+<span class="c">| </span><span class="nb">-</span><span class="nv">&gt;</span><span class="c"> 输出 Sorted Candidates (Top</span><span class="nb">-</span><span class="c">20)                    |</span>
+
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">      │</span>
+<span class="c">      ▼</span>
+<span class="nb">+-------------------------------------------------------+</span>
+<span class="c">| 5</span><span class="nt">.</span><span class="c"> Post</span><span class="nb">-</span><span class="c">Processing (后处理)                           |</span>
+
+<span class="c">| 5</span><span class="nt">.</span><span class="c"> Post</span><span class="nb">-</span><span class="c">Processing (后处理)                           |</span>
+<span class="c">| </span><span class="nb">-----------------------------------------------------</span><span class="c"> |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> Domain Collapsing (同域名折叠)                      |</span>
+<span class="c">| </span><span class="nb">-</span><span class="c"> Window Expansion (上下文补全)                       |</span>
+<span class="c">| </span><span class="nb">-</span><span class="nv">&gt;</span><span class="c"> Final Top</span><span class="nb">-</span><span class="c">5 Contexts                               |</span>
+
+<span class="nb">+-------------------------------------------------------+</span>
+</code></pre></div>
+
+<h3 id="22-bm25">2.2 为什么必须是“混合检索”？（BM25 不死）</h3>
+<p>很多教程推崇纯向量检索，但在 Common Crawl 场景下，<strong>纯向量检索是危险的</strong>。下表展示了两种检索方式在处理 CC 脏数据时的互补性：</p>
+<p>| 场景 | 向量检索的表现 (Dense) | 关键词检索的表现 (BM25) | 结论 |</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>向量检索的表现 (Dense)</th>
+<th>关键词检索的表现 (BM25)</th>
+<th>结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>模糊概念</strong><br></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<p><br>e.g. "如何提升幸福感" | ✅ <strong>强</strong><br></p>
+<p><br>能关联到心理学、生活方式等词汇。 | ❌ <strong>弱</strong><br></p>
+<p><br>只能匹配字面含“幸福”的文档。 | 向量胜出 |
+| <strong>专有名词/代码</strong><br></p>
+<p><br>e.g. <code>Error 0x80040115</code> | ❌ <strong>失效</strong><br></p>
+<p><br>Embedding 模型可能将所有由数字组成的错误码映射到相近空间（OOV 问题） | ✅ <strong>强</strong><br></p>
+<p><br>精确匹配字符，绝不含糊。 | BM25 胜出 |
+| <strong>长尾实体</strong><br></p>
+<p><br>e.g. "NVIDIA RTX 4090 Ti Super" | ⚠️ <strong>漂移</strong><br></p>
+<p><br>可能召回 3090 或 4080 的测评，因为语义极度相似。 | ✅ <strong>强</strong><br></p>
+<p><br>强制匹配具体型号。 | 互补 |</p>
+<blockquote>
+<p><strong>Rule of Thumb</strong>：在 CC 数据集上，<strong>BM25 决定了“能不能查到”（下限），Vector 决定了“查得全不全”（上限）</strong>。生产环境必须同时使用。</p>
+</blockquote>
+<h3 id="23-rrf">2.3 融合的艺术：放弃加权，拥抱 RRF</h3>
+<p>当你拿到两份榜单（BM25 Score=15.2 vs Cosine Similarity=0.85），如何合并？
+直接加权求和（0.7 \times Vector + 0.3 \times BM25）不仅难调参，而且因为分数分布不同（BM25 无上限，Cosine 是 0-1），极易导致一方主导。</p>
+<p><strong>倒数排名融合 (RRF)</strong> 是目前的业界标准。它完全忽略分数，只看排名：
+$$ Score(d) = \sum_{methods} \frac{1}{k + rank(d)} $$
+通常 k=60。</p>
+<ul>
+<li><strong>平滑性</strong>：如果一个文档在两路都排第 10，比只在某一路排第 1 都要强。</li>
+<li><strong>鲁棒性</strong>：无需归一化，不需要知道底层引擎是 Elasticsearch 还是 Milvus。</li>
+</ul>
+<h3 id="24-reranking">2.4 重排序 (Reranking)：精度的“守门员”</h3>
+<p>经过 RRF 融合后的 Top-50，虽然大概率包含了正确答案，但排序往往混乱，且夹杂着 <strong>SEO 垃圾</strong>（关键词堆砌的网页在 BM25 中得分极高）。</p>
+<p>我们需要引入 <strong>Cross-Encoder</strong> 模型。</p>
+<ul>
+<li><strong>Bi-Encoder (向量检索用)</strong>：Query 和 Document 像两个陌生人，通过中间人（向量空间）估算距离。速度快，精度中等。</li>
+<li><strong>Cross-Encoder (重排用)</strong>：Query 和 Document 被拼接在一起送入 BERT 模型进行全层注意力交互 (<code>[CLS] Query [SEP] Document</code>)。模型能“读懂”两者的逻辑关系。</li>
+</ul>
+<p><strong>针对 CC 的特殊策略</strong>：
+Cross-Encoder 不仅能判断相关性，还能<strong>鉴别垃圾</strong>。一个堆砌关键词但语句不通的 SEO 页面，在 Cross-Encoder 眼里相关性极低。</p>
+<h3 id="25-domain-collapsing">2.5 后处理：域名折叠 (Domain Collapsing)</h3>
+<p>这是基于 Web 数据做 RAG 最容易被忽视的一点。
+<strong>现象</strong>：搜 "iPhone 15 review"，Top 10 结果里有 8 条来自 <code>tech-spam-site.com</code>（因为它是采集站，抓取了各大媒体的评测）。
+<strong>后果</strong>：Context Window 被单一信源占满，如果该信源胡说，LLM 必胡说。</p>
+<p><strong>操作</strong>：
+在返回给 LLM 之前，遍历排序后的列表：</p>
+<ul>
+<li>维护一个 <code>domain_counter</code> 字典。</li>
+<li>如果 <code>domain_counter[current_domain] &gt;= 2</code>，跳过该结果，取下一条。</li>
+<li>直到填满 Top-K。</li>
+</ul>
+<hr />
+<h2 id="3">3. 本章小结</h2>
+<ul>
+<li><strong>架构决定下限</strong>：不要迷信单一模型，<strong>Hybrid (BM25 + Vector) + Rerank</strong> 是处理脏数据的标准范式。</li>
+<li><strong>RRF 是胶水</strong>：使用倒数排名融合来合并不同维度的检索结果，避免调参地狱。</li>
+<li><strong>Cross-Encoder 是过滤器</strong>：它不仅提升排序，还能有效剔除 Common Crawl 中的关键词作弊网页。</li>
+<li><strong>多样性是防线</strong>：必须实施<strong>域名级去重（Collapsing）</strong>，确保 LLM 参考多方源。</li>
+</ul>
+<hr />
+<h2 id="4">4. 练习题</h2>
+<h3 id="_1">基础题</h3>
+<p><strong>Q1: RRF 计算与直觉</strong>
+假设 k=60。
+文档 A：向量检索第 1 名，BM25 未召回（假设排名无穷大）。
+文档 B：向量检索第 10 名，BM25 第 10 名。
+请计算两者的 RRF 分数。谁的最终排名更高？这也反映了 RRF 的什么偏好？</p>
+<details>
+<summary>点击查看提示</summary>
+<p>公式：Score = \sum (1 / (60 + rank))。未召回项分数为 0。</p>
+</details>
+<details>
+<summary>点击查看答案</summary>
+<ul>
+<li><strong>文档 A</strong>: 1 / (60 + 1) + 0 \approx \textbf{0.01639}</li>
+<li><strong>文档 B</strong>: 1 / (60 + 10) + 1 / (60 + 10) = 2 / 70 \approx \textbf{0.02857}</li>
+<li><strong>结论</strong>: 文档 B 排名更高。</li>
+<li><strong>偏好</strong>: RRF 偏好“在多路召回中表现稳健”的结果，而不是“偏科”的结果。这有助于过滤掉仅靠关键词堆砌（BM25 高但 Vector 低）的垃圾页。</li>
+</ul>
+</details>
+<p><strong>Q2: 索引字段设计</strong>
+为了支持高效的混合检索和后处理，你的 Vector DB 或搜索引擎中，除了存储 <code>embedding</code> 向量外，还需要存储哪些<strong>标量字段 (Scalar Fields)</strong>？请列出至少 4 个关键字段及其用途。</p>
+<details>
+<summary>点击查看提示</summary>
+<p>想一想域名折叠，以及如何根据时间过滤。</p>
+</details>
+<details>
+<summary>点击查看答案</summary>
+<ol>
+<li><code>content</code> (Text): 原始文本，用于 Rerank 和最终生成 Context。</li>
+<li><code>domain_name</code> (Keyword): 用于域名折叠/去重。</li>
+<li><code>crawl_date</code> (Date/Int): 用于按时间过滤或在 Rerank 时做时间衰减（Time Decay）。</li>
+<li><code>url</code> (Keyword): 用于引用溯源。</li>
+<li><code>lang</code> (Keyword): 确保中文问题不会召回日文文档。</li>
+</ol>
+</details>
+<p><strong>Q3: 延迟估算</strong>
+你的系统要求总检索延迟 &lt; 400ms。已知：</p>
+<ul>
+<li>Embedding 推理: 30ms</li>
+<li>Vector Search (HNSW): 50ms</li>
+<li>BM25 Search: 40ms (可与 Vector 并行)</li>
+<li>Cross-Encoder Rerank: 每条文档耗时 5ms
+请问：你最多可以送多少条文档给 Reranker 重排？（忽略网络传输和 RRF 计算微小耗时）</li>
+</ul>
+<details>
+<summary>点击查看提示</summary>
+<p>时间 = Embedding + Max(Vector, BM25) + (N * Rerank_Time)。</p>
+</details>
+<details>
+<summary>点击查看答案</summary>
+<ul>
+<li>第一阶段耗时：30ms (Embedding) + 50ms (Search, 取最大值) = 80ms。</li>
+<li>剩余预算：400ms - 80ms = 320ms。</li>
+<li>可重排数量：320ms / 5ms = <strong>64 条</strong>。</li>
+<li><strong>结论</strong>：在生产中，通常选择重排 Top 50 是安全的。</li>
+</ul>
+</details>
+<h3 id="_2">挑战题</h3>
+<p><strong>Q4: 针对“内容农场”的对抗性检索</strong>
+Common Crawl 中有大量由脚本生成的页面，它们包含极多热门关键词（如 "iPhone 15 price release date specs"），导致 BM25 分数极高，但正文全是废话。除了 Cross-Encoder，你还能在<strong>索引阶段</strong>设计什么特征来辅助降权？</p>
+<details>
+<summary>点击查看提示</summary>
+<p>思考一下正常文章和垃圾堆砌文章在文本统计特征上的区别。</p>
+</details>
+<details>
+<summary>点击查看答案</summary>
+<p>在索引阶段计算并存储以下特征，检索时作为过滤或降权依据：</p>
+<ol>
+<li><strong>Stopword Ratio (停用词比例)</strong>: 正常文章有流畅的语法，包含 <code>the</code>, <code>is</code>, <code>of</code>。关键词列表的停用词比例极低。</li>
+<li><strong>Unique Word Ratio</strong>: 垃圾网页经常重复堆砌同一组词。</li>
+<li><strong>Link Density (链接密度)</strong>: 如果一段文本中 80% 的字都是超链接锚文本，它大概率是导航栏或垃圾页。</li>
+</ol>
+</details>
+<p><strong>Q5: “丢失的中间” (Lost in the Middle) 与 RAG 排序</strong>
+研究表明，LLM 倾向于关注 Context Window 的开头和结尾，中间的信息容易被忽略。
+经过 Rerank 后，你得到了分数从高到低的 Top 10 文档：<code>[D1, D2, ..., D10]</code>。
+直接按 <code>D1...D10</code> 拼接发给 LLM 是最优的吗？如果不是，应该怎么排？</p>
+<details>
+<summary>点击查看提示</summary>
+<p>这就好比排座位，最重要的客人坐哪里？</p>
+</details>
+<details>
+<summary>点击查看答案</summary>
+<p>直接顺序拼接不是最优的。最优策略是<strong>重组排序</strong>，将相关性最高的文档放在两端（尤其是末尾，基于 Recency Bias）。
+常见的布局模式：<code>[D3, D5, D7, D9, D10, D8, D6, D4, D2, D1]</code> (大致呈 U 型，最重要的 D1 放最后，D2 放最前)。这样能最大化 LLM 提取关键信息的概率。</p>
+</details>
+<p><strong>Q6: 增量更新导致的分数漂移</strong>
+你使用了 HNSW 索引。当 CC 发布新的 Crawl 数据时，你向索引中插入了 1000 万新向量。此时，旧数据的召回率突然发生了不可预知的变化，甚至某些旧的热门文档搜不到了。为什么？如何设计系统避免这种情况？</p>
+<details>
+<summary>点击查看提示</summary>
+<p>提示：HNSW 的图结构特性；全量重建 vs 增量插入。</p>
+</details>
+<details>
+<summary>点击查看答案</summary>
+<p><strong>原因</strong>：HNSW 是基于图的近似搜索。大量连续插入新节点可能会破坏图的连通性或导致局部“拥堵”，使得从入口节点导航到旧节点的路径变长或断裂。
+<strong>解决方案</strong>：</p>
+<ol>
+<li><strong>分片（Sharding）管理</strong>：将每个 CC Crawl 版本构建为一个独立的 Index 文件（如 <code>index_2023_50.bin</code>）。</li>
+<li><strong>查询时合并</strong>：并行查询多个索引分片，然后在内存中做归并排序。当新数据到来时，只需新增一个分片，不影响旧分片结构。</li>
+</ol>
+</details>
+<hr />
+<h2 id="5-gotchas">5. 常见陷阱与错误 (Gotchas)</h2>
+<h3 id="51-cosine">5.1 这里的 Cosine 距离为什么是负数？</h3>
+<ul>
+<li><strong>现象</strong>：某些向量库（如 Milvus/Faiss）在计算 L2 距离时，数值越小越相似；而 Cosine 是越大越相似。混用时导致 RRF 逻辑颠倒。</li>
+<li><strong>Debug</strong>：明确你的 Vector DB 返回的是 Distance 还是 Similarity。如果是 Distance，需要转换为 Similarity (通常 <code>1 - distance</code> 或取倒数) 后再进行排名逻辑，虽然 RRF 只看排名，但必须确保“好结果”排在前面。</li>
+</ul>
+<h3 id="52-bm25">5.2 内存爆炸的 BM25</h3>
+<ul>
+<li><strong>现象</strong>：在数亿文档上构建内存版 BM25（如使用 <code>rank_bm25</code> 库）直接导致 OOM。</li>
+<li><strong>解决</strong>：Common Crawl 级别的数据<strong>绝不能</strong>加载到内存构建倒排索引。必须使用工业级搜索引擎（Elasticsearch, OpenSearch, Meilisearch）或磁盘级算法（如 Tantivy 的 Python 绑定）。</li>
+</ul>
+<h3 id="53-embeddings-versioning">5.3 忽视了 "Embeddings Versioning"</h3>
+<ul>
+<li><strong>现象</strong>：你更新了 Embedding 模型，重新处理了新抓取的 1000 个网页。但是旧的 1 亿个向量是用旧模型跑的。</li>
+<li><strong>后果</strong>：新旧向量处于不同的语义空间，检索结果完全乱套。</li>
+<li><strong>解决</strong>：向量索引一旦构建，<strong>模型即不可变</strong>。若要换模型，必须全量重跑（Re-index）。这也是为什么第 4 章强调要保存原始文本的原因——方便重跑。</li>
+</ul>
+<h3 id="54-top-k">5.4 这里的 <code>Top-K</code> 是全局的吗？（分片陷阱）</h3>
+<ul>
+<li><strong>误区</strong>：你的数据分成了 10 个 Shard，每个 Shard 返回 Top-10，你以为这加起来就是全局最好的。</li>
+<li><strong>现实</strong>：如果在分片层只取 Top-10，可能全局最好的第 11-20 名全在同一个分片里，被截断了。</li>
+<li><strong>Rule of Thumb</strong>：分片返回数量应为 <code>Global_TopK * 1.5</code> 到 <code>2.0</code>（例如目标 100，每个分片取 150-200），汇聚后再做最终截断。</li>
+</ul>
+            </article>
+            
+            <nav class="page-nav"><a href="chapter4.html" class="nav-link prev">← [第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a><a href="chapter6.html" class="nav-link next">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md) →</a></nav>
+        </main>
+    </div>
+</body>
+</html>

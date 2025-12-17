@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <base href="./">
+    <title>[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</title>
+    <link rel="stylesheet" href="assets/style.css">
+    <link rel="stylesheet" href="assets/highlight.css">
+    <script src="assets/script.js" defer></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$']],
+                displayMath: [['$$', '$$']],
+                processEscapes: false,
+                packages: {'[+]': ['noerrors', 'ams']}
+            },
+            options: {
+                ignoreHtmlClass: 'tex2jax_ignore',
+                processHtmlClass: 'tex2jax_process'
+            },
+            loader: {
+                load: ['[tex]/noerrors', '[tex]/ams']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="container">
+        <nav id="sidebar" class="sidebar">
+            <div class="sidebar-header">
+                <h3>目录</h3>
+                <button id="sidebar-toggle" class="sidebar-toggle">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                </button>
+            </div>
+            <div class="sidebar-search">
+                <input type="text" id="sidebar-search-input" placeholder="搜索..." autocomplete="off">
+            </div>
+            <div id="tree-container">
+                <ul class="nav-list"><li class=""><a href="index.html">基于 Common Crawl 构建「外挂式 RAG」中文教程（目录）</a></li><li class=""><a href="chapter1.html">第 1 章：Common Crawl 全景与「外挂式 RAG」架构总览</a></li><li class=""><a href="chapter2.html">第 2 章：CC 数据完整细节——格式、目录、路径规则与获取方式（核心）</a></li><li class=""><a href="chapter3.html">第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a></li><li class="active"><a href="chapter4.html">[第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”](https://www.google.com/search?q=chapter4.md)</a></li><li class=""><a href="chapter5.html">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md)</a></li><li class=""><a href="chapter6.html">[第 6 章：「外挂式 RAG」服务化落地——Sidecar API、缓存、热更新与可观测](https://www.google.com/search?q=chapter6.md)</a></li><li class=""><a href="chapter7.html">第 7 章：评测与迭代——从离线检索指标到端到端回答质量</a></li><li class=""><a href="chapter8.html">[第 8 章：工程工具箱 (Engineering Toolbox)](https://www.google.com/search?q=chapter8.md)</a></li><li class=""><a href="CLAUDE.html">Untitled</a></li></ul>
+            </div>
+        </nav>
+        
+        <main class="content">
+            <article>
+                <h1 id="4-rag-cc"><a href="https://www.google.com/search?q=chapter4.html">第 4 章：面向 RAG 的文本切分与向量化——把 CC 语料变成“可检索资产”</a></h1>
+<h2 id="1">1. 开篇段落</h2>
+<p>在第 3 章中，我们犹如淘金者，从 Common Crawl (CC) 浩瀚的泥沙（WARC/WET）中筛出了金沙（纯文本）。然而，现在的这些文本只是堆积如山的散乱字符，它们对 LLM 而言是“不可食用”的，对检索系统而言是“不可索引”的。</p>
+<p>本章的核心任务是 <strong>Assetization（资产化）</strong>：将非结构化的文本流转化为结构化的、语义独立的<strong>切片（Chunks）</strong>，并其映射到高维向量空间。对于基于 Common Crawl 的「外挂式 RAG」，本章将面临三个独特的挑战：</p>
+<ol>
+<li><strong>证据的可溯源性 (Traceability)</strong>：我们构建的是“外挂”索引，必须实现“零信任”机制。每一条检索出的知识，都必须能精准定位到 CC S3 存储桶中具体那个文件的具体字节位置。</li>
+<li><strong>Web 文本的碎片化</strong>：网页不同于书籍，充斥着导航、广告和孤立的句子。普通的切分会让内容失去上下文（Context）。</li>
+<li><strong>规模与成本的博弈</strong>：CC 数据量极大（亿级 Chunk），错误的切分策略或过大的 Embedding 维度，会导致存储成本呈指数级爆炸。</li>
+</ol>
+<hr />
+<h2 id="2">2. 文字论述</h2>
+<h3 id="21-chunking">2.1 文本切分（Chunking）：在粒度与语义之间寻找平衡</h3>
+<p>Common Crawl 的 WET 格式虽然去除了 HTML 标签，但保留了<strong>视觉换行符</strong>。这是我们切分最重要的依仗。Web 数据结构松散，简单粗暴的“按字符数切分”会制造大量语义垃圾。</p>
+<h4 id="211">2.1.1 策略选型：寻找“语义原子”</h4>
+<p>| 策略 | 原理 | 对 CC/WET 的适用性 | Rule of Thumb |</p>
+<table>
+<thead>
+<tr>
+<th>策略</th>
+<th>原理</th>
+<th>对 CC/WET 的适用性</th>
+<th>Rule of Thumb</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Fixed Size (字符硬切)</strong></td>
+<td>每 500 字切一刀，设重叠。</td>
+<td><strong>低 (仅兜底)</strong></td>
+<td>极易切断列表、代码块或跨段落逻辑。仅当文本没有任何换行符时使用。</td>
+</tr>
+<tr>
+<td><strong>Structure-Aware (结构感知)</strong></td>
+<td>利用 <code>\n\n</code> (双换行) 作为天然段落边界。</td>
+<td><strong>极高</strong></td>
+<td><strong>首选</strong>。WET 文件中的 <code>\n\n</code> 通常代表 <code>&lt;p&gt;</code>, <code>&lt;div&gt;</code> 等块级元素的边界。</td>
+</tr>
+<tr>
+<td><strong>Recursive (递归切分)</strong></td>
+<td>先试着按 <code>\n\n</code> 切，太长则按 <code>\n</code> 切，再太长按 <code>.</code> 切。</td>
+<td><strong>高</strong></td>
+<td>最稳健的策略。能兼顾段落完整性和 Token 限制。</td>
+</tr>
+<tr>
+<td><strong>Small-to-Big (父子索引)</strong></td>
+<td>索引小切片（句子级），返回大窗口（段落级）。</td>
+<td><strong>高 (进阶)</strong></td>
+<td>效果最好，但<strong>存储成本翻倍</strong>。适合高价值垂直领域，不适合全量 CC。</td>
+</tr>
+</tbody>
+</table>
+<h4 id="212-context-injection">2.1.2 核心技巧：上下文注入 (Context Injection)</h4>
+<p>Web 文本的个致命弱点是<strong>上下文依赖</strong>。
+<em>例子</em>：你切分到一个 Chunk：“<em>价格为 $499，续航提升了 20%。</em>” —— 如果不看网页标题，检索系统根本不知道这是在说 Pixel 7 还是电动牙刷。</p>
+<p><strong>工程策略：Title 附着</strong>
+在切分每一个 Chunk 时，强制将该网页的 <code>Page Title</code>（从 WET 头部获取）拼接到 Chunk 头部。</p>
+<div class="codehilite"><pre><span></span><code>[原始 CC WET 文本流]
+URI: ...
+Title: 2024年最佳咖啡机推荐
+...
+(H2) 1. Breville 870
+这款机器适合初学者。它自带磨豆机... (Chunk Content)
+
+      || (Structure-Aware Chunking + Header Injection)
+      \/
+
+[Chunk 1]
+Metadata: {url: ..., title: &quot;2024年最佳咖啡机推荐&quot;}
+Body: &quot;2024年最佳咖啡机推荐 &gt; Breville 870 : 这款机器适合初学者。它自带磨豆机...&quot;
+       ^__________________________________^
+            (注入的全局上下文，显著提升检索相关性)
+</code></pre></div>
+
+<h3 id="22">2.2 元数据设计：构建“外挂”的锚点</h3>
+<p>在“外挂式 RAG”架构中，<strong>元数据（Metadata）比向量本身更具战略意义</strong>。
+我们遵循 <strong>"Store Pointers, Not Content"</strong> (存指针，不存原文) 的原则。向量库只存索引，正文内容通过指针去对象存储（S3）捞取。</p>
+<p><strong>推荐 Schema 设计：</strong></p>
+<p>| 字段域 | 字段名 | 类型 | 说明 (Why it matters) |</p>
+<table>
+<thead>
+<tr>
+<th>字段域</th>
+<th>字段名</th>
+<th>类型</th>
+<th>说明 (Why it matters)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>主键</strong></td>
+<td><code>id</code></td>
+<td>Hash</td>
+<td><code>SHA256(url + chunk_text)</code>。用于<strong>天然去重</strong>，防止重复抓取的网页污染索引。</td>
+</tr>
+<tr>
+<td><strong>检索</strong></td>
+<td><code>vector</code></td>
+<td>Float[]</td>
+<td>768 维向量 (推荐)。</td>
+</tr>
+<tr>
+<td></td>
+<td><code>lang</code></td>
+<td>String</td>
+<td>ISO 639-1 (en, zh)。用于 Filter，混合语言检索效果很差。</td>
+</tr>
+<tr>
+<td></td>
+<td><code>domain</code></td>
+<td>String</td>
+<td>如 <code>wikipedia.org</code>。用于权威源加权。</td>
+</tr>
+<tr>
+<td><strong>物理溯源</strong></td>
+<td><code>warc_path</code></td>
+<td>String</td>
+<td><strong>核心</strong>。S3 路径，如 <code>crawl-data/.../file.warc.gz</code>。</td>
+</tr>
+<tr>
+<td></td>
+<td><code>warc_offset</code></td>
+<td>Long</td>
+<td><strong>核心</strong>。WARC 记录的字节起始位置。</td>
+</tr>
+<tr>
+<td></td>
+<td><code>warc_len</code></td>
+<td>Int</td>
+<td><strong>核心</strong>。记录长度。</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>架构亮点：零拷贝回溯</strong>
+只要拥有 <code>warc_path</code> + <code>offset</code> + <code>length</code>RAG 后端就可以利用 <strong>HTTP Range Request</strong> 实时从 AWS S3 读取原始网页（毫秒级），而无需在本地存储 PB 级的 HTML 文件。</p>
+</blockquote>
+<h3 id="23-embedding">2.3 Embedding 工程：高吞吐流水线</h3>
+<p>处理 CC 级别的数据，Embedding 是最耗时（烧 GPU）、最烧钱的环节。</p>
+<h4 id="231">2.3.1 模型选型矩阵</h4>
+<ul>
+<li><strong>多语言 (必选)</strong>：CC 是多语种混合的。必须选用 Multilingual 模型（如 <code>BGE-M3</code>, <code>E5-Large-Multilingual</code>）。单语模型（如 BERT）处理中文是乱码。</li>
+<li><strong>维度陷阱</strong>：推荐 <strong>768 维</strong>。这是效果与成本的最佳平衡点。1024+ 维会导致向量库内存开销显著增加。</li>
+</ul>
+<h4 id="232-length-bucketing">2.3.2 批处理优化：长度分桶 (Length Bucketing)</h4>
+<p><strong>GPU 痛点</strong>：一个 Batch 中如果有一条 512 tokens 的长文和 100 条 10 tokens 的短文，短文会被 Padding 到 512，导致 <strong>95% 的显存和算力在计算 0</strong>。</p>
+<p><strong>优化方案</strong>：
+建立一个缓冲池，积累 10,000 条文本后，按长度排序。将长度相近的文本打包成同一 Batch 发送给 GPU。<strong>这通常能提升 30-50% 的吞吐量。</strong></p>
+<div class="codehilite"><pre><span></span><code><span class="n">graph</span><span class="w"> </span><span class="n">LR</span>
+<span class="w">    </span><span class="n">A</span><span class="p">[</span><span class="n">磁盘</span><span class="o">:</span><span class="w"> </span><span class="n">Parquet</span><span class="p">]</span><span class="w"> </span><span class="o">--&gt;|</span><span class="n">多进程读取</span><span class="o">|</span><span class="w"> </span><span class="n">B</span><span class="p">(</span><span class="n">CPU</span><span class="o">:</span><span class="w"> </span><span class="n">Tokenizer</span><span class="p">)</span>
+<span class="w">    </span><span class="n">B</span><span class="w"> </span><span class="o">--&gt;|</span><span class="n">Text</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">Meta</span><span class="o">|</span><span class="w"> </span><span class="n">C</span><span class="p">{</span><span class="n">内存缓冲池</span><span class="w"> </span><span class="n">Buffer</span><span class="p">}</span>
+<span class="w">    </span><span class="n">C</span><span class="w"> </span><span class="o">--&gt;|</span><span class="n">按长度排序</span><span class="w"> </span><span class="n">Bucketing</span><span class="o">|</span><span class="w"> </span><span class="n">D</span><span class="p">[</span><span class="n">GPU</span><span class="w"> </span><span class="n">Batch</span><span class="p">]</span>
+<span class="w">    </span><span class="n">D</span><span class="w"> </span><span class="o">--&gt;|</span><span class="n">Model</span><span class="p">.</span><span class="n">encode</span><span class="o">|</span><span class="w"> </span><span class="n">E</span><span class="p">[</span><span class="n">向量结果</span><span class="p">]</span>
+<span class="w">    </span><span class="n">E</span><span class="w"> </span><span class="o">--&gt;|</span><span class="n">Bulk</span><span class="w"> </span><span class="n">Insert</span><span class="o">|</span><span class="w"> </span><span class="n">F</span><span class="p">[</span><span class="n">向量数据库</span><span class="p">]</span>
+</code></pre></div>
+
+<h3 id="24">2.4 向量索引与压缩：亿级数据的生存指南</h3>
+<p>当向量数量达到 <strong>1 亿（100M）</strong> 级别时，传统的纯内存索引（HNSW）会撑爆服务器内存。</p>
+<p><strong>算一笔账</strong>：
+1 亿向量 x 768 维 x 4 Bytes (float32) ≈ <strong>300 GB</strong>。
+加上 HNSW 图索引结构，你需要 <strong>500 GB+</strong> 的内存。这对于大多数项目是不可接受的。</p>
+<p><strong>推荐方案：</strong></p>
+<p>| 方案 | 描述 | 成本 | 精度 | 适用场景 |</p>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>描述</th>
+<th>成本</th>
+<th>精度</th>
+<th>适用场景</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>IVF-PQ (乘积量化)</strong></td>
+<td>将 float32 压缩为 int8 或更小。内存占用减少 10-30 倍。</td>
+<td><strong>低</strong></td>
+<td>中 (需 Rerank)</td>
+<td><strong>CC 全量数据的首选</strong>。</td>
+</tr>
+<tr>
+<td><strong>DiskANN (磁盘索引)</strong></td>
+<td>索引存 NVMe SSD 上，内存只存导航点。</td>
+<td><strong>中</strong></td>
+<td>高</td>
+<td>追求高性能且数据量巨大 (10亿+) 时。</td>
+</tr>
+<tr>
+<td><strong>HNSW (纯内存)</strong></td>
+<td>全内存加载。</td>
+<td><strong>极高</strong></td>
+<td>极高</td>
+<td>仅限小规模 (&lt;1000万) 或土豪。</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="3">3. 本章小结</h2>
+<ol>
+<li><strong>切分决定上限</strong>：优先使用 <strong>Structure-Aware (结构感知)</strong> 切分，并务必实施 <strong>上下文注入 (Header Injection)</strong>，防止碎片化文本不可检索。</li>
+<li><strong>外挂的本质是“指针”</strong>：利用 <code>warc_path</code> + <code>offset</code> 建立指向 Common Crawl S3 的链接，实现<strong>存算分离</strong>。</li>
+<li><strong>工程决定下限</strong>：Embedding 阶段必须使用 <strong>Length Bucketing</strong> 策略来压榨 GPU 性能。</li>
+<li><strong>成本意识</strong>：面对亿级数据，<strong>PQ 量化</strong> 或 <strong>DiskANN</strong> 是必须考虑的存储压缩手段。</li>
+</ol>
+<hr />
+<h2 id="4">4. 练习题</h2>
+<h3 id="_1">基础题</h3>
+<p><strong>Q1: 在 Python 中计算 Chunk 长度时，为什么严禁使用 <code>len(text)</code>？</strong>
+<em>提示：Token 与字符的关系，以及模型的截断行为。</em></p>
+<details>
+<summary>点击展开答案</summary>
+<p>Embedding 模型（如 BERT）的输入限制是 <strong>Tokens</strong>（词元），而非字符。
+中文 1 字符 ≈ 0.7~1 Token，英文 1 单词 ≈ 1.3 Tokens。
+如果用 <code>len(text) &lt; 512</code> 截断，可能导致实际 Token 数超过模型上限（如 512），模型会<strong>静默截断（Silent Truncation）</strong>，导致 Chunk 后半段信息（虽然存在数据库里）从未被向量化，永远无法被搜到。
+必须使用 <code>len(tokenizer.encode(text))</code>。</p>
+</details>
+<p><strong>Q2: 为什么 WET 文件中的 offset 不能直接用于 HTTP Range Request？（核心坑点！）</strong>
+<em>提示：WET 文件本身也是压缩的，且它只是转换后的文本。</em></p>
+<details>
+<summary>点击展开答案</summary>
+<p>这是一个经典的 Common Crawl 陷阱。
+WET 文件中的 Offset 是指该记录在 <strong>WET 压缩包</strong> 中的位置。
+而我们需要回溯的是 <strong>原始 HTML</strong>（即 WARC 文件）。
+<strong>正确做法</strong>：WET 记录头中通常包含 <code>WARC-Refers-To</code> 指向原始 WARC 的 UUID，你需要通过 CDX 索引（Index）查找该 URL 对应的 <strong>WARC Filename</strong> 和 <strong>WARC Offset</strong>。直接用 WET 的 offset 去请求 WARC 文件会得到乱码。</p>
+</details>
+<p><strong>Q3: 成本估算：10 亿向量 (768维)，如果使用 PQ64 (压缩到64字节) 存储，仅向量数据需要多少内存？</strong></p>
+<details>
+<summary>点击展开答案</summary>
+<p>1,000,000,000 * 64 bytes = 64 GB。
+相比原始 float32 的 3TB，这是单台高配服务器（128G/256G RAM）完全可以承受的。</p>
+</details>
+<h3 id="_2">挑战题</h3>
+<p><strong>Q4 (场景设计): "幽灵数据"处理。CC 数据是静态快照，但 Web 是动态的。用户搜到了结果，点击查看原文时发现 S3 上的 WARC 记录解压失败，或者该段数据已损坏。请设计一个 Fallback 机制。</strong></p>
+<details>
+<summary>点击展开答案</summary>
+<p><strong>双层证据链设计</strong>：</p>
+<ol>
+<li><strong>Layer 1 (S3 WARC)</strong>: 优先尝试 Range Request 获取原始 HTML。这是“黄金证据”。</li>
+<li><strong>Layer 2 (Snippet / WET Cache)</strong>: 如果 Layer 1 失败（网络超时/文件损坏/解压错），回退到展示 <strong>Text Snippet</strong>。
+* <em>实现</em>：在向量库 Metadata 中存储 200 字符的摘要；或者构建一个低成本的 KV 存储（如 RocksDB/S3-Parquet），存储 <code>Hash(ID) -&gt; Full_WET_Text</code>。这比存 HTML 便宜得多，且能保证至少有文本可看。</li>
+</ol>
+</details>
+<p><strong>Q5 (清洗算法): 如何利用 Embedding 向量本身来清洗 "SEO Spam"（关键词堆砌的垃圾页）？</strong>
+<em>提示：垃圾内容的向量分布特征。</em></p>
+<details>
+<summary>点击展开答案</summary>
+<p><strong>基于密度的语义去噪</strong>：</p>
+<ol>
+<li>SEO Spam（如博彩、假货广告）的内容往往是高度重复的关键词堆砌。</li>
+<li>在向量空间中，这些 Chunk 会聚集成<strong>极高密度</strong>的簇（Cluster）。</li>
+<li><strong>操作</strong>：对数据采样做 K-Means。计算 Cluster 的平均内部距离。如果你发现某个 Cluster 包含 10万个点且距离极近，人工抽检中心点。确认是 Spam 后，将该 Cluster 及其附近的向量全部剔除。</li>
+</ol>
+</details>
+<p><strong>Q6 (工程实战): 你的 Embedding 模型支持 512 Tokens，但你发现大量高质量的 CC 文本（如深度文章）长度在 1000-2000 Tokens。如果不使用“父子索引”，最经济的切分策略是什么？</strong>
+<em>提示：滑动窗口与主键设计。</em></p>
+<details>
+<summary>点击展开答案</summary>
+<p><strong>带重叠的滑动窗口 (Sliding Window with Overlap)</strong>。</p>
+<ol>
+<li>将长文切分为 [0-512], [400-912], [800-1312]...</li>
+<li><strong>关键点</strong>：这几个 Chunk 共享同一个 <code>doc_id</code> 或 <code>url</code>。</li>
+<li><strong>结果去重</strong>：在检索召回 Top-K 时，如果返回了同一篇文章的多个片段，利用 <code>doc_id</code> 进行<strong>折叠（Collapsing）</strong>，只展示得分最高的那一个片段，或者在 UI 上将它们合并展示，避免单一来源霸屏。</li>
+</ol>
+</details>
+<hr />
+<h2 id="5-gotchas">5. 常见陷阱与错误 (Gotchas)</h2>
+<h3 id="51-wet-offset-vs-warc-offset">5.1 <strong>致命陷阱：WET Offset vs. WARC Offset</strong></h3>
+<p>这是本章最重要的 Gotcha。</p>
+<ul>
+<li><strong>现象</strong>：你解析 WET 文件，拿到了 <code>WARC-Refers-To</code> 指向的 ID，也拿到了当前 WET 记录的 offset。你试图用个 offset 去下载原始 HTML，结果全是乱码。</li>
+<li><strong>真相</strong>：WET 文件本身是 WARC 的衍生品，它有自己的 offset。<strong>WET Offset ≠ WARC Offset</strong>。</li>
+<li><strong>Fix</strong>：如果你需要回溯 HTML，必须在处理流水线中查询 <strong>CDX 索引</strong> 或解析 <strong>WAT</strong> 文件，找到该 URL 对应的 <code>WARC-Filename</code> 和 <code>WARC-Offset</code>，并将这些值存入元数据。<strong>不要相信 WET 文件里的位置信息能指向 HTML。</strong></li>
+</ul>
+<h3 id="52-x00-null-byte">5.2 <code>\x00</code> (Null Byte) 炸弹</h3>
+<ul>
+<li><strong>现象</strong>：清洗代码跑得好好的，写入 PostgreSQL 或 Parquet 时报错，或者字符串被截断。</li>
+<li><strong>原因</strong>：Web 抓取内容中常包含二进制零字节 <code>\x00</code>。C 语言底层（包括 Postgres, Arrow）将其视为字符串结束符。</li>
+<li><strong>Fix</strong>：入库前必须全局替换：<code>text.replace('\x00', '')</code>。</li>
+</ul>
+<h3 id="53-l2-normalization">5.3 忽略了 L2 归一化 (Normalization)</h3>
+<ul>
+<li><strong>现象</strong>：使用 Dot Product (点积) 检索，发现长文本总是排在前面，或者分数异常大。</li>
+<li><strong>原因</strong>：只有当向量模长为 1 时Dot Product 才等价于 Cosine Similarity。</li>
+<li><strong>Fix</strong>：Embedding 输出后，务必执行 <code>v = v / np.linalg.norm(v)</code>。这是保证检索相关性最重要的一步。</li>
+</ul>
+            </article>
+            
+            <nav class="page-nav"><a href="chapter3.html" class="nav-link prev">← 第 3 章：采集与解析——从 CC 批量拉取到可用文本语料</a><a href="chapter5.html" class="nav-link next">[第 5 章：检索系统设计——倒排、向量与混合检索（Hybrid RAG）](https://www.google.com/search?q=chapter5.md) →</a></nav>
+        </main>
+    </div>
+</body>
+</html>
